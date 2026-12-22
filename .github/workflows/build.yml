@@ -55,7 +55,6 @@ jobs:
           cp controllib/ControlLib.dll dist/xmxer/
           cp tools/cm-compile.sh tools/get-igc.sh dist/xmxer/tools/
           cp LICENSE.md README.md dist/xmxer/
-          cp -r third_party_licenses dist/xmxer/
           (cd dist && zip -r xmxer-linux-x86_64.zip xmxer)
 
       - name: Build Arch/CachyOS .pkg.tar.zst

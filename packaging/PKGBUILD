@@ -41,7 +41,6 @@ package() {
   install -d "$pkgdir/usr/share/xess-xmx/igc"
   cp -a "$srcdir/xess-xmx-igc/igc/." "$pkgdir/usr/share/xess-xmx/igc/"
   install -Dm644 "$root/LICENSE.md" "$pkgdir/usr/share/licenses/$pkgname/LICENSE.md"
-  install -Dm644 "$root/third_party_licenses/xess-xmx-linux-MIT.txt" "$pkgdir/usr/share/licenses/$pkgname/xess-xmx-linux-MIT.txt"
 
   install -d "$pkgdir/usr/share/vulkan/implicit_layer.d"
   cat > "$pkgdir/usr/share/vulkan/implicit_layer.d/VkLayer_xess_xmx.json" << 'JSON'
