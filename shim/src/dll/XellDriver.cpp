@@ -41,6 +41,9 @@
 #include <cstring>
 #include <cstdlib>
 #include <intrin.h>
+#ifndef _MSC_VER
+#define _ReturnAddress() __builtin_return_address(0)
+#endif
 
 namespace
 {

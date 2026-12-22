@@ -12,6 +12,9 @@
 #include <cstdlib>
 #include <cstdint>
 #include <intrin.h>
+#ifndef _MSC_VER
+#define _ReturnAddress() __builtin_return_address(0)
+#endif
 
 // XeFG (libxess_fg.dll) diagnostics, IGDEXT_XEFG_LOG=1 (XESS_LOG=1 sets it): XeFG's own log through its public
 // xefgSwapChainSetLoggingCallback, and what the game asks for and gets: the maximum number of interpolated frames after

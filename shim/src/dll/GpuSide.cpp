@@ -23,6 +23,9 @@
 #include <d3d12.h>
 #include <cstdint>
 #include <intrin.h>
+#ifndef _MSC_VER
+#define _ReturnAddress() __builtin_return_address(0)
+#endif
 
 namespace
 {

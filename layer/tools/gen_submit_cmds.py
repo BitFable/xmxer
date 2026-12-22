@@ -28,7 +28,7 @@ import sys
 
 BARRIER2 = ("vkCmdPipelineBarrier2", "vkCmdPipelineBarrier2KHR")
 BARRIER = ("vkCmdPipelineBarrier",)
-NOT_RECORDING = ("vkBeginCommandBuffer", "vkEndCommandBuffer", "vkResetCommandBuffer")
+NOT_RECORDING = ("vkBeginCommandBuffer", "vkEndCommandBuffer", "vkResetCommandBuffer", "vkGetCommandBufferInternalHandleNV")
 
 
 def fail(msg):
