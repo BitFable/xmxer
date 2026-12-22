@@ -1,0 +1,66 @@
+# Maintainer: BitFable <suspiciousfella@proton.me>
+pkgname=xmxer
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Vulkan layer to enable Intel XeSS, XeFG, and XeLL on XMX cores"
+arch=('x86_64')
+url="https://github.com/BitFable/xmxer"
+license=('custom:UPL')
+depends=('glibc' 'vulkan-icd-loader')
+makedepends=('binutils' 'cmake' 'curl' 'gcc' 'glslang' 'mingw-w64-gcc' 'ninja' 'python' 'tar' 'vulkan-headers')
+optdepends=('vulkan-intel: Intel ANV Vulkan driver')
+source=()
+
+build() {
+  local root="${XMX_SRC_DIR:-$startdir/..}"
+  cd "$root"
+
+  bash layer/build.sh layer/out
+
+  cmake -S shim -B shim/build-mingw -G Ninja \
+    -DCMAKE_TOOLCHAIN_FILE="$root/shim/toolchain-mingw64.cmake" \
+    -DCMAKE_BUILD_TYPE=Release
+  cmake --build shim/build-mingw
+
+  x86_64-w64-mingw32-gcc -O2 -shared -static \
+    -o controllib/ControlLib.dll controllib/ControlLib.c \
+    -ldxgi -ldxguid
+
+  if [ ! -d "$srcdir/xess-xmx-igc/igc" ]; then
+    bash "$root/tools/get-igc.sh" "$srcdir/xess-xmx-igc"
+  fi
+}
+
+package() {
+  local root="${XMX_SRC_DIR:-$startdir/..}"
+  install -Dm755 "$root/layer/out/libVkLayer_xess_xmx.so" "$pkgdir/usr/lib/libVkLayer_xess_xmx.so"
+  install -Dm644 "$root/shim/build-mingw/igdext64.dll" "$pkgdir/usr/share/xess-xmx/igdext64.dll"
+  install -Dm644 "$root/controllib/ControlLib.dll" "$pkgdir/usr/share/xess-xmx/ControlLib.dll"
+  install -Dm755 "$root/tools/cm-compile.sh" "$pkgdir/usr/share/xess-xmx/tools/cm-compile.sh"
+  install -Dm755 "$root/tools/get-igc.sh" "$pkgdir/usr/share/xess-xmx/tools/get-igc.sh"
+  install -d "$pkgdir/usr/share/xess-xmx/igc"
+  cp -a "$srcdir/xess-xmx-igc/igc/." "$pkgdir/usr/share/xess-xmx/igc/"
+  install -Dm644 "$root/LICENSE.md" "$pkgdir/usr/share/licenses/$pkgname/LICENSE.md"
+  install -Dm644 "$root/third_party_licenses/xess-xmx-linux-MIT.txt" "$pkgdir/usr/share/licenses/$pkgname/xess-xmx-linux-MIT.txt"
+
+  install -d "$pkgdir/usr/share/vulkan/implicit_layer.d"
+  cat > "$pkgdir/usr/share/vulkan/implicit_layer.d/VkLayer_xess_xmx.json" << 'JSON'
+{
+  "file_format_version": "1.2.0",
+  "layer": {
+    "name": "VK_LAYER_XESS_xmx",
+    "type": "GLOBAL",
+    "library_path": "/usr/lib/libVkLayer_xess_xmx.so",
+    "api_version": "1.4.0",
+    "implementation_version": "1",
+    "description": "Vulkan layer to enable Intel XeSS, XeFG, and XeLL on XMX cores",
+    "functions": {
+      "vkGetInstanceProcAddr": "xmx_GetInstanceProcAddr",
+      "vkGetDeviceProcAddr": "xmx_GetDeviceProcAddr",
+      "vkNegotiateLoaderLayerInterfaceVersion": "xmx_NegotiateLoaderLayerInterfaceVersion"
+    },
+    "disable_environment": { "XMX_DISABLE": "1" }
+  }
+}
+JSON
+}

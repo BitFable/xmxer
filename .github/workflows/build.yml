@@ -1,0 +1,83 @@
+name: build
+
+on:
+  push:
+    branches: [ main, master ]
+    tags: [ 'v*' ]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      create_release:
+        description: "Publish release zip and .pkg.tar.zst"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  build-linux:
+    runs-on: ubuntu-latest
+    # Built in Arch Linux container (compatible with CachyOS).
+    # To switch to a CachyOS image, replace with: cachyos/cachyos:latest
+    container: archlinux:base-devel
+    steps:
+      - name: Install build dependencies
+        run: |
+          pacman -Syu --noconfirm --needed \
+            git gcc glslang python vulkan-headers cmake ninja mingw-w64-gcc curl zip zstd tar
+
+      - uses: actions/checkout@v4
+
+      - name: Build libVkLayer_xess_xmx.so, igdext64.dll, and ControlLib.dll
+        run: |
+          bash layer/build.sh layer/out
+          cmake -S shim -B shim/build-mingw -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$PWD/shim/toolchain-mingw64.cmake" \
+            -DCMAKE_BUILD_TYPE=Release
+          cmake --build shim/build-mingw
+          x86_64-w64-mingw32-gcc -O2 -shared -static \
+            -o controllib/ControlLib.dll controllib/ControlLib.c \
+            -ldxgi -ldxguid
+
+      - name: Run shim unit tests
+        run: make test
+
+      - name: Package release zip with install.sh
+        run: |
+          mkdir -p dist/xmxer/tools
+          cp install.sh dist/xmxer/
+          chmod +x dist/xmxer/install.sh
+          cp layer/out/libVkLayer_xess_xmx.so dist/xmxer/
+          cp layer/VkLayer_xess_xmx.json dist/xmxer/
+          cp shim/build-mingw/igdext64.dll dist/xmxer/
+          cp controllib/ControlLib.dll dist/xmxer/
+          cp tools/cm-compile.sh tools/get-igc.sh dist/xmxer/tools/
+          cp LICENSE.md README.md dist/xmxer/
+          cp -r third_party_licenses dist/xmxer/
+          (cd dist && zip -r xmxer-linux-x86_64.zip xmxer)
+
+      - name: Build Arch/CachyOS .pkg.tar.zst
+        run: |
+          useradd -m builder
+          chown -R builder:builder "$PWD"
+          su - builder -c "cd '$PWD/packaging' && XMX_SRC_DIR='$PWD' makepkg -f --nodeps"
+          cp packaging/*.pkg.tar.zst dist/
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: xmxer-linux
+          path: |
+            dist/xmxer-linux-x86_64.zip
+            dist/*.pkg.tar.zst
+
+      - name: Publish optional GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v') || github.event.inputs.create_release == true
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/xmxer-linux-x86_64.zip
+            dist/*.pkg.tar.zst
+          generate_release_notes: true

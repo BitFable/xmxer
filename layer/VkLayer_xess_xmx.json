@@ -1,0 +1,17 @@
+{
+  "file_format_version": "1.2.0",
+  "layer": {
+    "name": "VK_LAYER_XESS_xmx",
+    "type": "GLOBAL",
+    "library_path": "./libVkLayer_xess_xmx.so",
+    "api_version": "1.4.0",
+    "implementation_version": "1",
+    "description": "Vulkan layer to enable Intel XeSS, XeFG, and XeLL on XMX cores",
+    "functions": {
+      "vkGetInstanceProcAddr": "xmx_GetInstanceProcAddr",
+      "vkGetDeviceProcAddr": "xmx_GetDeviceProcAddr",
+      "vkNegotiateLoaderLayerInterfaceVersion": "xmx_NegotiateLoaderLayerInterfaceVersion"
+    },
+    "disable_environment": { "XMX_DISABLE": "1" }
+  }
+}

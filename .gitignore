@@ -1,0 +1,10 @@
+out/
+layer/out/
+dist/
+packaging/pkg/
+packaging/src/
+*.pkg.tar.zst
+*.tar.gz
+*.tmp
+igc/
+tools/embedded_scripts.h
