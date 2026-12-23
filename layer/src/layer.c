@@ -5719,6 +5719,10 @@ x_CreateInstance(const VkInstanceCreateInfo *ci, const VkAllocationCallbacks *al
    in->handle = *out;
    in->gipa = gipa;
    in->DestroyInstance = (PFN_vkDestroyInstance)gipa(*out, "vkDestroyInstance");
+   if (!xmx_env_enabled()) {
+      xmap_put(&instances, DKEY(*out), in);
+      return r;
+   }
    in->EnumerateDeviceExtensionProperties =
       (PFN_vkEnumerateDeviceExtensionProperties)gipa(*out, "vkEnumerateDeviceExtensionProperties");
    in->GetPhysicalDeviceProperties2 = (PFN_vkGetPhysicalDeviceProperties2)gipa(*out, "vkGetPhysicalDeviceProperties2");
@@ -5959,8 +5963,6 @@ xmx_GetInstanceProcAddr(VkInstance instance, const char *name)
          return (PFN_vkVoidFunction)x_DestroyInstance;
       if (!strcmp(name, "vkGetInstanceProcAddr"))
          return (PFN_vkVoidFunction)xmx_GetInstanceProcAddr;
-      if (!strcmp(name, "vkGetDeviceProcAddr"))
-         return (PFN_vkVoidFunction)xmx_GetDeviceProcAddr;
       if (instance) {
          call_once(&maps_once, maps_init);
          struct xinstance *in = xmap_get(&instances, DKEY(instance));
@@ -5987,7 +5989,7 @@ xmx_NegotiateLoaderLayerInterfaceVersion(VkNegotiateLayerInterface *v)
    if (v->loaderLayerInterfaceVersion > 2)
       v->loaderLayerInterfaceVersion = 2;
    v->pfnGetInstanceProcAddr = xmx_GetInstanceProcAddr;
-   v->pfnGetDeviceProcAddr = xmx_GetDeviceProcAddr;
+   v->pfnGetDeviceProcAddr = xmx_env_enabled() ? xmx_GetDeviceProcAddr : NULL;
    v->pfnGetPhysicalDeviceProcAddr = NULL;
    return VK_SUCCESS;
 }
