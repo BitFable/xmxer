@@ -39,7 +39,8 @@ main(void)
    write_str(dll, "BUNDLED_XMX_SHIM_V2");
    write_str(ctl, "BUNDLED_CONTROLLIB_V1");
 
-   system("rm -rf /tmp/xmx_unit_pfx && mkdir -p /tmp/xmx_unit_pfx/drive_c/windows/system32 /tmp/xmx_unit_pfx/drive_c/igdext_kernels");
+   int rc = system("rm -rf /tmp/xmx_unit_pfx && mkdir -p /tmp/xmx_unit_pfx/drive_c/windows/system32 /tmp/xmx_unit_pfx/drive_c/igdext_kernels");
+   assert(rc == 0);
    write_str("/tmp/xmx_unit_pfx/drive_c/windows/system32/igdext64.dll", "ORIGINAL_STOCK_DLL");
    write_str("/tmp/xmx_unit_pfx/drive_c/windows/system32/ControlLib.dll", "ORIGINAL_CONTROLLIB");
 
@@ -95,6 +96,17 @@ main(void)
    assert(strcmp(buf, "ORIGINAL_STOCK_DLL") == 0);
    read_str("/tmp/xmx_unit_pfx/drive_c/windows/system32/ControlLib.dll", buf, sizeof(buf));
    assert(strcmp(buf, "ORIGINAL_CONTROLLIB") == 0);
+
+   /* No stock DLL, game killed: our copy must not be backed up as stock by the next version, and must go */
+   const char *sys_dll = "/tmp/xmx_unit_pfx/drive_c/windows/system32/igdext64.dll";
+   const char *sys_stock = "/tmp/xmx_unit_pfx/drive_c/windows/system32/igdext64.dll.stock";
+   unlink(sys_dll);
+   assert(xmx_shim_apply(pfx));
+   write_str(dll, "BUNDLED_XMX_SHIM_V3_NEWER");
+   assert(xmx_shim_apply(pfx));
+   assert(access(sys_stock, F_OK) != 0);
+   assert(xmx_shim_restore_stock_only(pfx));
+   assert(access(sys_dll, F_OK) != 0);
 
    /* Re-apply and let atexit() clean up */
    assert(xmx_shim_apply(pfx));

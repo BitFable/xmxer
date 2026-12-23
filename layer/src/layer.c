@@ -5400,6 +5400,11 @@ x_CreateDevice(VkPhysicalDevice phys, const VkDeviceCreateInfo *ci_in, const VkA
    if (r)
       return r;
    struct xdevice *d = calloc(1, sizeof(*d));
+   if (!d) {
+      PFN_vkDestroyDevice destroy = (PFN_vkDestroyDevice)gdpa(*out, "vkDestroyDevice");
+      destroy(*out, alloc);
+      return VK_ERROR_OUT_OF_HOST_MEMORY;
+   }
    d->handle = *out;
    d->key = DKEY(*out);
    d->phys = phys;
@@ -5716,6 +5721,11 @@ x_CreateInstance(const VkInstanceCreateInfo *ci, const VkAllocationCallbacks *al
    if (r)
       return r;
    struct xinstance *in = calloc(1, sizeof(*in));
+   if (!in) {
+      PFN_vkDestroyInstance destroy = (PFN_vkDestroyInstance)gipa(*out, "vkDestroyInstance");
+      destroy(*out, alloc);
+      return VK_ERROR_OUT_OF_HOST_MEMORY;
+   }
    in->handle = *out;
    in->gipa = gipa;
    in->DestroyInstance = (PFN_vkDestroyInstance)gipa(*out, "vkDestroyInstance");
@@ -5762,6 +5772,57 @@ x_DestroyInstance(VkInstance instance, const VkAllocationCallbacks *alloc)
    PFN_vkDestroyInstance destroy = in->DestroyInstance;
    free(in);
    destroy(instance, alloc);
+}
+
+/* ---- pass-through (XMX unset) ----
+ * The loader puts the layer into every device chain (it finds xmx_GetDeviceProcAddr through the manifest even if
+ * negotiation hands out none), so an inactive layer still has to take its link in vkCreateDevice and forward every
+ * device command. Otherwise every Vulkan application on the system crashes. */
+static VKAPI_ATTR VkResult VKAPI_CALL
+pass_CreateDevice(VkPhysicalDevice phys, const VkDeviceCreateInfo *ci, const VkAllocationCallbacks *alloc,
+                  VkDevice *out)
+{
+   call_once(&maps_once, maps_init);
+   /* a physical device has its instance's dispatch key */
+   struct xinstance *in = xmap_get(&instances, DKEY(phys));
+   VkLayerDeviceCreateInfo *link = (VkLayerDeviceCreateInfo *)ci->pNext;
+   while (link && !(link->sType == VK_STRUCTURE_TYPE_LOADER_DEVICE_CREATE_INFO && link->function == VK_LAYER_LINK_INFO))
+      link = (VkLayerDeviceCreateInfo *)link->pNext;
+   if (!link || !in)
+      return VK_ERROR_INITIALIZATION_FAILED;
+   PFN_vkGetInstanceProcAddr gipa = link->u.pLayerInfo->pfnNextGetInstanceProcAddr;
+   PFN_vkGetDeviceProcAddr gdpa = link->u.pLayerInfo->pfnNextGetDeviceProcAddr;
+   link->u.pLayerInfo = link->u.pLayerInfo->pNext;
+   PFN_vkCreateDevice create = (PFN_vkCreateDevice)gipa(in->handle, "vkCreateDevice");
+   struct xdevice *d = calloc(1, sizeof(*d));
+   if (!d)
+      return VK_ERROR_OUT_OF_HOST_MEMORY;
+   VkResult r = create(phys, ci, alloc, out);
+   if (r) {
+      free(d);
+      return r;
+   }
+   d->handle = *out;
+   d->key = DKEY(*out);
+   d->gdpa = gdpa;
+   d->DestroyDevice = (PFN_vkDestroyDevice)gdpa(*out, "vkDestroyDevice");
+   xmap_put(&devices, d->key, d);
+   return r;
+}
+
+static VKAPI_ATTR void VKAPI_CALL
+pass_DestroyDevice(VkDevice device, const VkAllocationCallbacks *alloc)
+{
+   if (!device)
+      return;
+   struct xdevice *d = xmap_take(&devices, DKEY(device));
+   if (!d)
+      return;
+   struct xdevice *cached = d;
+   atomic_compare_exchange_strong(&last_dev, &cached, NULL);
+   PFN_vkDestroyDevice destroy = d->DestroyDevice;
+   free(d);
+   destroy(device, alloc);
 }
 
 /* ---- proc addr ---- */
@@ -5908,6 +5969,10 @@ EXPORT VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL
 xmx_GetDeviceProcAddr(VkDevice device, const char *name)
 {
    if (!xmx_env_enabled()) {
+      if (!strcmp(name, "vkGetDeviceProcAddr"))
+         return (PFN_vkVoidFunction)xmx_GetDeviceProcAddr;
+      if (!strcmp(name, "vkDestroyDevice"))
+         return (PFN_vkVoidFunction)pass_DestroyDevice;
       struct xdevice *d = dev_of(device);
       return d ? d->gdpa(device, name) : NULL;
    }
@@ -5963,7 +6028,11 @@ xmx_GetInstanceProcAddr(VkInstance instance, const char *name)
          return (PFN_vkVoidFunction)x_DestroyInstance;
       if (!strcmp(name, "vkGetInstanceProcAddr"))
          return (PFN_vkVoidFunction)xmx_GetInstanceProcAddr;
+      if (!strcmp(name, "vkGetDeviceProcAddr"))
+         return (PFN_vkVoidFunction)xmx_GetDeviceProcAddr;
       if (instance) {
+         if (!strcmp(name, "vkCreateDevice"))
+            return (PFN_vkVoidFunction)pass_CreateDevice;
          call_once(&maps_once, maps_init);
          struct xinstance *in = xmap_get(&instances, DKEY(instance));
          return in ? in->gipa(instance, name) : NULL;
@@ -5989,7 +6058,7 @@ xmx_NegotiateLoaderLayerInterfaceVersion(VkNegotiateLayerInterface *v)
    if (v->loaderLayerInterfaceVersion > 2)
       v->loaderLayerInterfaceVersion = 2;
    v->pfnGetInstanceProcAddr = xmx_GetInstanceProcAddr;
-   v->pfnGetDeviceProcAddr = xmx_env_enabled() ? xmx_GetDeviceProcAddr : NULL;
+   v->pfnGetDeviceProcAddr = xmx_GetDeviceProcAddr;
    v->pfnGetPhysicalDeviceProcAddr = NULL;
    return VK_SUCCESS;
 }

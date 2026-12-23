@@ -1,7 +1,7 @@
 CC ?= gcc
 CFLAGS ?= -std=c11 -O2 -Wall -Wextra -Werror -Wno-format-truncation
 
-.PHONY: all ctl layer pkgbuild test check-layer-deps clean
+.PHONY: all ctl layer pkgbuild test check-layer-deps test-layer clean
 
 all: ctl layer
 
@@ -32,6 +32,9 @@ test:
 	$(CC) $(CFLAGS) -fPIC -shared -o out/libshim_test.so layer/src/shim.c -lpthread -ldl
 	$(CC) $(CFLAGS) -D_POSIX_C_SOURCE=200809L -Ilayer/src -o out/test_shim tools/test_shim.c -Lout -lshim_test -Wl,-rpath,'$$ORIGIN'
 	./out/test_shim
+
+test-layer: layer
+	sh tools/test_layer.sh
 
 clean:
 	rm -rf out layer/out tools/embedded_scripts.h

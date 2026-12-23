@@ -203,6 +203,12 @@ find_bundled_named(const char *env_var, const char *filename, char *buf, size_t 
       if (access(buf, R_OK) == 0)
          return true;
    }
+   /* the package's layer uses the package's files, not those left by an older per-user install */
+   if (!strcmp(self, "/usr/lib")) {
+      snprintf(buf, len, "/usr/share/xess-xmx/%s", filename);
+      if (access(buf, R_OK) == 0)
+         return true;
+   }
    const char *xdg = getenv("XDG_DATA_HOME");
    const char *home = getenv("HOME");
    if (xdg && xdg[0] == '/') {
@@ -274,6 +280,47 @@ find_bundled_shim(char *buf, size_t len)
    return find_bundled_named("XMX_SHIM_DLL", "igdext64.dll", buf, len);
 }
 
+/* "<name>.xmx-added" records that there was no file of that name before ours, and our file's size. Without it a
+ * game that was killed leaves our DLL behind for good, and the next version of ours would back it up as the stock one.
+ * The size guards against removing a file that something else has put there since. */
+static bool
+is_our_added(const char *dst)
+{
+   char note[1300];
+   snprintf(note, sizeof(note), "%s.xmx-added", dst);
+   FILE *f = fopen(note, "r");
+   if (!f)
+      return false;
+   long long size = -1;
+   struct stat st;
+   bool ours = fscanf(f, "%lld", &size) == 1 && stat(dst, &st) == 0 && (long long)st.st_size == size;
+   fclose(f);
+   return ours;
+}
+
+static void
+forget_added(const char *dst)
+{
+   char note[1300];
+   snprintf(note, sizeof(note), "%s.xmx-added", dst);
+   unlink(note);
+}
+
+static void
+note_added(const char *dst)
+{
+   char note[1300];
+   struct stat st;
+   snprintf(note, sizeof(note), "%s.xmx-added", dst);
+   if (stat(dst, &st) != 0)
+      return;
+   FILE *f = fopen(note, "w");
+   if (f) {
+      fprintf(f, "%lld\n", (long long)st.st_size);
+      fclose(f);
+   }
+}
+
 static bool
 install_named_one(const char *name, const char *src, const char *dir, bool may_create_dir)
 {
@@ -296,15 +343,22 @@ install_named_one(const char *name, const char *src, const char *dir, bool may_c
    char dst[1200], stock[1200];
    snprintf(dst, sizeof(dst), "%s/%s", dir, name);
    snprintf(stock, sizeof(stock), "%s/%s.stock", dir, name);
+   bool added = access(stock, F_OK) != 0 && (access(dst, F_OK) != 0 || is_our_added(dst));
    if (access(dst, F_OK) == 0) {
       if (files_equal(src, dst))
          return true;
-      if (access(stock, F_OK) != 0) {
+      if (!added && access(stock, F_OK) != 0) {
          if (rename(dst, stock) != 0)
             return false;
       }
    }
-   return copy_atomic(src, dst);
+   if (!copy_atomic(src, dst))
+      return false;
+   if (added)
+      note_added(dst);
+   else
+      forget_added(dst);
+   return true;
 }
 
 static bool
@@ -312,10 +366,16 @@ restore_stock_named(const char *name, const char *dir)
 {
    char dst[1200], stock[1200], marker[1200];
    snprintf(stock, sizeof(stock), "%s/%s.stock", dir, name);
-   if (access(stock, F_OK) != 0)
-      return false;
    snprintf(dst, sizeof(dst), "%s/%s", dir, name);
-   bool changed = (rename(stock, dst) == 0);
+   bool changed;
+   if (access(stock, F_OK) == 0)
+      changed = (rename(stock, dst) == 0);
+   else if (is_our_added(dst))
+      changed = (unlink(dst) == 0);
+   else
+      return false;
+   if (changed)
+      forget_added(dst);
    snprintf(marker, sizeof(marker), "%s/.made-by-xess-xmx", dir);
    if (access(marker, F_OK) == 0) {
       unlink(marker);
@@ -338,10 +398,12 @@ restore_named_one(const char *name, const char *src_or_null, const char *dir)
    if (access(stock, F_OK) == 0) {
       if (rename(stock, dst) == 0)
          changed = true;
-   } else if (src_or_null && access(dst, F_OK) == 0 && files_equal(src_or_null, dst)) {
+   } else if (is_our_added(dst) || (src_or_null && access(dst, F_OK) == 0 && files_equal(src_or_null, dst))) {
       if (unlink(dst) == 0)
          changed = true;
    }
+   if (changed)
+      forget_added(dst);
    if (access(marker, F_OK) == 0) {
       unlink(marker);
       rmdir(dir);

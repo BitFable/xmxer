@@ -6,13 +6,83 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include <stdarg.h>
 #include "embedded_scripts.h"
+
+/* where the pacman package puts its files (XMX_SYSROOT: a different root, for testing) */
+#ifndef XMX_SYSROOT
+#define XMX_SYSROOT ""
+#endif
+#define SYS_SO       XMX_SYSROOT "/usr/lib/libVkLayer_xess_xmx.so"
+#define SYS_MANIFEST XMX_SYSROOT "/usr/share/vulkan/implicit_layer.d/VkLayer_xess_xmx.json"
+#define SYS_SHARE    XMX_SYSROOT "/usr/share/xess-xmx"
+
+/* ---- terminal output ---- */
+static int g_color;
+
+#define C(code) (g_color ? "\033[" code "m" : "")
+#define RESET  C("0")
+#define BOLD   C("1")
+#define DIM    C("2")
+#define RED    C("31")
+#define GREEN  C("32")
+#define YELLOW C("33")
+#define BLUE   C("34")
+#define CYAN   C("36")
+
+enum mark { M_OK, M_WARN, M_BAD, M_INFO };
+
+static void
+put_mark(enum mark m)
+{
+   const char *c = m == M_OK ? GREEN : m == M_WARN ? YELLOW : m == M_BAD ? RED : BLUE;
+   const char *g = m == M_OK ? "✓" : m == M_WARN ? "!" : m == M_BAD ? "✗" : "•";
+   printf("  %s%s%s ", c, g, RESET);
+}
+
+__attribute__((format(printf, 2, 3))) static void
+say(enum mark m, const char *fmt, ...)
+{
+   va_list ap;
+   put_mark(m);
+   va_start(ap, fmt);
+   vprintf(fmt, ap);
+   va_end(ap);
+   putchar('\n');
+}
+
+static void
+row(enum mark m, const char *label, const char *value)
+{
+   put_mark(m);
+   printf("%-10s %s%s%s\n", label, DIM, value, RESET);
+}
+
+static void
+section(const char *title)
+{
+   printf("\n%s%s%s%s\n", BOLD, CYAN, title, RESET);
+}
+
+/* ---- which installation is in use ---- */
+static int
+system_layer_installed(void)
+{
+   return access(SYS_SO, R_OK) == 0 && access(SYS_MANIFEST, R_OK) == 0;
+}
+
+static int
+system_compiler_installed(void)
+{
+   return access(SYS_SHARE "/igc/neo/bin", R_OK) == 0 && access(SYS_SHARE "/igc/igc", R_OK) == 0;
+}
 
 static const char *
 xdg_data_home(char *buf, size_t len)
@@ -72,52 +142,16 @@ mkdir_p(const char *path)
    return (mkdir(tmp, 0755) == 0 || errno == EEXIST) ? 0 : -1;
 }
 
-static int
-copy_file(const char *src, const char *dst, mode_t mode)
-{
-   int in = open(src, O_RDONLY);
-   if (in < 0)
-      return -1;
-   int out = open(dst, O_WRONLY | O_CREAT | O_TRUNC, mode);
-   if (out < 0) {
-      close(in);
-      return -1;
-   }
-   char buf[65536];
-   int ok = 0;
-   for (;;) {
-      ssize_t r = read(in, buf, sizeof(buf));
-      if (r < 0) {
-         if (errno == EINTR) continue;
-         ok = -1;
-         break;
-      }
-      if (r == 0)
-         break;
-      ssize_t off = 0;
-      while (off < r) {
-         ssize_t w = write(out, buf + off, (size_t)(r - off));
-         if (w < 0) {
-            if (errno == EINTR) continue;
-            ok = -1;
-            break;
-         }
-         off += w;
-      }
-      if (ok < 0)
-         break;
-   }
-   close(in);
-   if (close(out) != 0)
-      ok = -1;
-   return ok;
-}
-
-
+/* Files are written under a temporary name and renamed into place: a running game keeps the old library mapped (a
+ * truncate would crash it), and a failed write leaves the installed file as it was. */
 static int
 write_bytes(const char *dst, const unsigned char *data, size_t len, mode_t mode)
 {
-   int out = open(dst, O_WRONLY | O_CREAT | O_TRUNC, mode);
+   char tmp[PATH_MAX];
+   int n = snprintf(tmp, sizeof(tmp), "%s.XXXXXX", dst);
+   if (n < 0 || (size_t)n >= sizeof(tmp))
+      return -1;
+   int out = mkstemp(tmp);
    if (out < 0)
       return -1;
    size_t off = 0;
@@ -125,12 +159,44 @@ write_bytes(const char *dst, const unsigned char *data, size_t len, mode_t mode)
       ssize_t w = write(out, data + off, len - off);
       if (w < 0) {
          if (errno == EINTR) continue;
-         close(out);
-         return -1;
+         break;
       }
       off += (size_t)w;
    }
-   return close(out);
+   int ok = off == len && fchmod(out, mode) == 0;
+   if (close(out) != 0)
+      ok = 0;
+   if (ok && rename(tmp, dst) == 0)
+      return 0;
+   int saved = errno;
+   unlink(tmp);
+   errno = saved;
+   return -1;
+}
+
+static int
+copy_file(const char *src, const char *dst, mode_t mode)
+{
+   int in = open(src, O_RDONLY);
+   if (in < 0)
+      return -1;
+   struct stat st;
+   unsigned char *data = NULL;
+   size_t got = 0;
+   int rc = -1;
+   if (fstat(in, &st) == 0 && (data = malloc((size_t)st.st_size + 1))) {
+      while (got < (size_t)st.st_size) {
+         ssize_t r = read(in, data + got, (size_t)st.st_size - got);
+         if (r < 0 && errno == EINTR) continue;
+         if (r <= 0) break;
+         got += (size_t)r;
+      }
+      if (got == (size_t)st.st_size)
+         rc = write_bytes(dst, data, got, mode);
+   }
+   free(data);
+   close(in);
+   return rc;
 }
 
 static int
@@ -186,13 +252,36 @@ copy_tree(const char *src, const char *dst)
    return copy_file(src, dst, st.st_mode & 0777);
 }
 
+/* removes a DLL the layer added where there was none (<name>.xmx-added holds its size, see layer/src/shim.c) */
+static int
+remove_added(const char *dir, const char *name)
+{
+   char dst[1536], note[1600], marker[1536];
+   snprintf(dst, sizeof(dst), "%s/%s", dir, name);
+   snprintf(note, sizeof(note), "%s.xmx-added", dst);
+   FILE *f = fopen(note, "r");
+   if (!f)
+      return 0;
+   long long size = -1;
+   struct stat st;
+   int ours = fscanf(f, "%lld", &size) == 1 && stat(dst, &st) == 0 && (long long)st.st_size == size;
+   fclose(f);
+   if (!ours || unlink(dst) != 0)
+      return 0;
+   unlink(note);
+   snprintf(marker, sizeof(marker), "%s/.made-by-xess-xmx", dir);
+   if (unlink(marker) == 0)
+      rmdir(dir);
+   return 1;
+}
+
 static int
 restore_stock_dir(const char *dir)
 {
    char stock[1536], dst[1536], marker[1536];
    snprintf(stock, sizeof(stock), "%s/igdext64.dll.stock", dir);
    if (access(stock, F_OK) != 0)
-      return 0;
+      return remove_added(dir, "igdext64.dll");
    snprintf(dst, sizeof(dst), "%s/igdext64.dll", dir);
    int restored = (rename(stock, dst) == 0) ? 1 : 0;
    snprintf(marker, sizeof(marker), "%s/.made-by-xess-xmx", dir);
@@ -217,6 +306,8 @@ restore_prefix(const char *pfx)
       snprintf(cdst, sizeof(cdst), "%s/ControlLib.dll", s32);
       if (rename(cstock, cdst) == 0)
          r++;
+   } else {
+      r += remove_added(s32, "ControlLib.dll");
    }
    return r;
 }
@@ -233,10 +324,10 @@ for_each_steam_prefix(void (*fn)(const char *appid, const char *pfx, void *ctx),
       ".steam/root/steamapps/compatdata",
       ".steam/debian-installation/steamapps/compatdata",
    };
-   char seen_real[16][512];
+   char seen_real[16][PATH_MAX];
    int nseen = 0;
    for (size_t i = 0; i < sizeof(roots) / sizeof(roots[0]); i++) {
-      char cd[1024], rp[512];
+      char cd[1024], rp[PATH_MAX];
       snprintf(cd, sizeof(cd), "%s/%s", home, roots[i]);
       if (!realpath(cd, rp))
          continue;
@@ -255,7 +346,7 @@ for_each_steam_prefix(void (*fn)(const char *appid, const char *pfx, void *ctx),
       while ((e = readdir(d))) {
          if (e->d_name[0] == '.')
             continue;
-         char pfx[1280];
+         char pfx[PATH_MAX + 300];
          snprintf(pfx, sizeof(pfx), "%s/%s/pfx", rp, e->d_name);
          struct stat st;
          if (stat(pfx, &st) == 0 && S_ISDIR(st.st_mode))
@@ -271,7 +362,7 @@ cb_restore(const char *appid, const char *pfx, void *ctx)
    int *count = (int *)ctx;
    int r = restore_prefix(pfx);
    if (r > 0) {
-      printf("  restored %d stock DLL(s) in AppID %s\n", r, appid);
+      say(M_OK, "restored %d DLL(s) in AppID %s", r, appid);
       *count += r;
    }
 }
@@ -294,10 +385,10 @@ cb_logs(const char *appid, const char *pfx, void *ctx)
       size_t l = strlen(line);
       while (l && (line[l - 1] == '\n' || line[l - 1] == '\r'))
          line[--l] = 0;
-      printf("  AppID %-10s : %s\n", appid, line);
+      say(strstr(line, "FALLBACK") ? M_WARN : M_OK, "AppID %-10s %s", appid, line);
       (*found)++;
    } else if (access(canary, F_OK) == 0) {
-      printf("  AppID %-10s : ACTIVE (anv_canary present)\n", appid);
+      say(M_OK, "AppID %-10s ACTIVE (anv_canary present)", appid);
       (*found)++;
    }
 }
@@ -334,6 +425,30 @@ write_manifest(const char *layer_dir, const char *so_path)
    return fclose(f);
 }
 
+/* files of an earlier per-user install: Vulkan and the layer prefer them over the package's */
+static int
+user_leftovers(void)
+{
+   char data[768], p[1280];
+   xdg_data_home(data, sizeof(data));
+   snprintf(p, sizeof(p), "%s/vulkan/implicit_layer.d/VkLayer_xess_xmx.json", data);
+   if (access(p, F_OK) == 0)
+      return 1;
+   snprintf(p, sizeof(p), "%s/xess-xmx", data);
+   if (access(p, F_OK) == 0)
+      return 1;
+   const char *h = getenv("HOME");
+   snprintf(p, sizeof(p), "%s/.local/bin/xmxer", h ? h : "/tmp");
+   return access(p, F_OK) == 0;
+}
+
+static void
+warn_leftovers(void)
+{
+   say(M_WARN, "An older per-user copy exists and overrides the package.");
+   printf("    Remove it with: %s/usr/bin/xmxer uninstall%s\n", BOLD, RESET);
+}
+
 static int
 cmd_install(void)
 {
@@ -344,7 +459,18 @@ cmd_install(void)
    snprintf(so_dst, sizeof(so_dst), "%s/libVkLayer_xess_xmx.so", dest);
    self_dir(sdir, sizeof(sdir));
 
-   printf("Installing xmxer into %s ...\n", dest);
+   section("Install");
+   if (system_layer_installed()) {
+      say(M_OK, "Already installed system-wide by the package manager.");
+      say(M_INFO, "Nothing was copied to your home directory.");
+      if (!system_compiler_installed())
+         say(M_WARN, "The package's compiler is missing; reinstall the package.");
+      if (user_leftovers())
+         warn_leftovers();
+      printf("\n  Steam launch option:  %sXMX=true %%command%%%s\n", BOLD, RESET);
+      return 0;
+   }
+   say(M_INFO, "Installing for this user into %s", dest);
    if (mkdir_p(dest) != 0) {
       perror("mkdir");
       return 1;
@@ -372,14 +498,14 @@ cmd_install(void)
             perror("copy libVkLayer_xess_xmx.so");
             return 1;
          }
-         printf("  [ok] libVkLayer_xess_xmx.so <- %s\n", src);
+         say(M_OK, "layer        %s", src);
          found_so = 1;
          break;
       }
    }
    if (!found_so) {
-      fprintf(stderr, "  [!] libVkLayer_xess_xmx.so not found next to xmxer.\n"
-                      "      Build it with 'make layer' or install the .pkg.tar.zst package first.\n");
+      say(M_BAD, "libVkLayer_xess_xmx.so not found next to xmxer.");
+      printf("    Build it with 'make layer' or install the .pkg.tar.zst package.\n");
       return 1;
    }
 
@@ -389,9 +515,9 @@ cmd_install(void)
       snprintf(dst_cm, sizeof(dst_cm), "%s/tools/cm-compile.sh", dest);
       snprintf(dst_igc, sizeof(dst_igc), "%s/tools/get-igc.sh", dest);
       if (write_bytes(dst_cm, g_embed_cm_compile_sh, g_embed_cm_compile_sh_len, 0755) == 0)
-         printf("  [ok] tools/cm-compile.sh (embedded)\n");
+         say(M_OK, "tools/cm-compile.sh");
       if (write_bytes(dst_igc, g_embed_get_igc_sh, g_embed_get_igc_sh_len, 0755) == 0)
-         printf("  [ok] tools/get-igc.sh (embedded)\n");
+         say(M_OK, "tools/get-igc.sh");
    }
 
    /* Copy igdext64.dll if present */
@@ -406,15 +532,17 @@ cmd_install(void)
       if (access(src, R_OK) == 0) {
          char dst[1280];
          snprintf(dst, sizeof(dst), "%s/igdext64.dll", dest);
-         if (strcmp(src, dst) != 0)
-            copy_file(src, dst, 0644);
-         printf("  [ok] igdext64.dll\n");
+         if (strcmp(src, dst) != 0 && copy_file(src, dst, 0644) != 0) {
+            say(M_BAD, "could not copy igdext64.dll: %s", strerror(errno));
+            return 1;
+         }
+         say(M_OK, "igdext64.dll");
          found_dll = 1;
          break;
       }
    }
    if (!found_dll)
-      printf("  [!] igdext64.dll not bundled yet — place it at %s/igdext64.dll\n", dest);
+      say(M_WARN, "igdext64.dll not bundled; place it at %s/igdext64.dll", dest);
 
    /* Copy ControlLib.dll if present (optional: enables XeFG=2x..8x MFG override) */
    const char *ctl_cands[] = { "ControlLib.dll", "../ControlLib.dll", "../controllib/ControlLib.dll",
@@ -427,17 +555,21 @@ cmd_install(void)
       if (access(src, R_OK) == 0) {
          char dst[1280];
          snprintf(dst, sizeof(dst), "%s/ControlLib.dll", dest);
-         if (strcmp(src, dst) != 0)
-            copy_file(src, dst, 0644);
-         printf("  [ok] ControlLib.dll (XeFG MFG override)\n");
+         if (strcmp(src, dst) != 0 && copy_file(src, dst, 0644) != 0) {
+            say(M_BAD, "could not copy ControlLib.dll: %s", strerror(errno));
+            return 1;
+         }
+         say(M_OK, "ControlLib.dll (multi-frame generation)");
          break;
       }
    }
 
    /* Copy igc/ if present */
-   int found_igc = 0;
-   const char *igc_cands[] = { "igc", "../igc", "/usr/share/xess-xmx/igc" };
-   for (size_t i = 0; i < sizeof(igc_cands) / sizeof(igc_cands[0]); i++) {
+   int found_igc = system_compiler_installed();
+   if (found_igc)
+      say(M_OK, "compiler     using %s/igc (not copied)", SYS_SHARE);
+   const char *igc_cands[] = { "igc", "../igc" };
+   for (size_t i = 0; !found_igc && i < sizeof(igc_cands) / sizeof(igc_cands[0]); i++) {
       if (igc_cands[i][0] == '/')
          snprintf(src, sizeof(src), "%s", igc_cands[i]);
       else
@@ -448,23 +580,27 @@ cmd_install(void)
          snprintf(dst, sizeof(dst), "%s/igc", dest);
          if (strcmp(src, dst) != 0) {
             remove_tree(dst);
-            copy_tree(src, dst);
+            if (copy_tree(src, dst) != 0) {
+               remove_tree(dst);
+               say(M_BAD, "could not copy the compiler (disk full?)");
+               return 1;
+            }
          }
-         printf("  [ok] igc/\n");
+         say(M_OK, "igc/");
          found_igc = 1;
          break;
       }
    }
    if (!found_igc)
-      printf("  [!] igc/ not bundled yet — run 'xmxer fetch' to download IGC 2.10.10 + ocloc (~95 MB)\n");
+      say(M_WARN, "compiler missing; run 'xmxer fetch' (~95 MB)");
 
    if (write_manifest(layer_dir, so_dst) != 0) {
       perror("write manifest");
       return 1;
    }
-   printf("  [ok] %s/VkLayer_xess_xmx.json\n", layer_dir);
-   printf("\nDone! Set Steam launch option:  XMX=true %%command%%\n");
-   printf("Remove XMX=true to automatically restore any backed-up .stock DLL.\n");
+   say(M_OK, "manifest     %s/VkLayer_xess_xmx.json", layer_dir);
+   printf("\n  Steam launch option:  %sXMX=true %%command%%%s\n", BOLD, RESET);
+   printf("  %sRemove XMX=true to restore any backed-up .stock DLL.%s\n", DIM, RESET);
    return 0;
 }
 
@@ -477,6 +613,13 @@ cmd_fetch(void)
    snprintf(tools_dst, sizeof(tools_dst), "%s/tools", dest);
    snprintf(script, sizeof(script), "%s/get-igc.sh", tools_dst);
 
+   section("Compiler");
+   if (system_compiler_installed()) {
+      say(M_OK, "Already provided by the package in %s/igc.", SYS_SHARE);
+      say(M_INFO, "Nothing to download.");
+      return 0;
+   }
+
    if (mkdir_p(tools_dst) != 0) {
       perror("mkdir");
       return 1;
@@ -485,31 +628,36 @@ cmd_fetch(void)
       perror("write get-igc.sh");
       return 1;
    }
-   printf("Fetching pinned IGC 2.10.10 + ocloc 25.18.33578.6 into %s/igc ...\n", dest);
-   char cmd[2400];
-   snprintf(cmd, sizeof(cmd), "bash '%s' '%s'", script, dest);
-   int rc = system(cmd);
-   if (rc != 0) {
+   say(M_INFO, "Fetching IGC 2.10.10 + ocloc into %s/igc", dest);
+   fflush(stdout);
+   /* no shell in between: a path with a quote in it must not become a command */
+   int status = -1;
+   pid_t pid = fork();
+   if (pid == 0) {
+      execlp("bash", "bash", script, dest, (char *)NULL);
+      _exit(127);
+   }
+   if (pid < 0 || waitpid(pid, &status, 0) != pid || !WIFEXITED(status) || WEXITSTATUS(status) != 0) {
       fprintf(stderr, "xmxer fetch: get-igc.sh failed (check internet, curl, ar/binutils, and tar).\n");
       return 1;
    }
    snprintf(p, sizeof(p), "%s/igdext64.dll", dest);
-   if (access(p, R_OK) != 0)
-      printf("  [!] igdext64.dll missing — place it at %s\n", p);
+   if (access(p, R_OK) != 0 && access(SYS_SHARE "/igdext64.dll", R_OK) != 0)
+      say(M_WARN, "igdext64.dll missing; place it at %s", p);
    snprintf(p, sizeof(p), "%s/ControlLib.dll", dest);
    if (access(p, R_OK) != 0)
-      printf("  [i] ControlLib.dll missing (optional, needed for XeFG=2x..8x MFG) — place it at %s\n", p);
+      say(M_INFO, "ControlLib.dll missing (optional, for XeFG=2x..8x); place it at %s", p);
    return 0;
 }
 
 static int
 cmd_restore(void)
 {
-   printf("Scanning Steam prefixes for backed-up igdext64.dll.stock ...\n");
+   section("Restore .stock DLLs");
    int count = 0;
    for_each_steam_prefix(cb_restore, &count);
    if (count == 0)
-      printf("  No .stock backups found.\n");
+      say(M_INFO, "No .stock backups found in Steam prefixes.");
    return 0;
 }
 
@@ -523,12 +671,21 @@ cmd_uninstall(void)
 
    cmd_restore();
    if (unlink(manifest) == 0)
-      printf("Removed %s\n", manifest);
+      say(M_OK, "removed %s", manifest);
    if (access(dest, F_OK) == 0) {
       remove_tree(dest);
-      printf("Removed %s\n", dest);
+      say(M_OK, "removed %s", dest);
    }
-   printf("Uninstall complete.\n");
+   if (system_layer_installed()) {
+      const char *h = getenv("HOME");
+      char bin[1280];
+      snprintf(bin, sizeof(bin), "%s/.local/bin/xmxer", h ? h : "/tmp");
+      if (unlink(bin) == 0)
+         say(M_OK, "removed %s", bin);
+      say(M_INFO, "The system package is still installed: sudo pacman -Rns xmxer");
+   } else {
+      say(M_OK, "Uninstall complete.");
+   }
    return 0;
 }
 
@@ -537,7 +694,7 @@ detect_intel_gpus(void)
 {
    DIR *d = opendir("/sys/class/drm");
    if (!d) {
-      printf("  GPU detection: /sys/class/drm unavailable\n");
+      say(M_WARN, "GPU detection: /sys/class/drm unavailable");
       return;
    }
    struct dirent *e;
@@ -556,13 +713,13 @@ detect_intel_gpus(void)
       if (fv) fclose(fv);
       if (fd) fclose(fd);
       if (!strcasecmp(ven, "0x8086")) {
-         printf("  Intel GPU (%s): PCI ID %s\n", e->d_name, dev);
+         say(M_OK, "Intel GPU   %s, PCI ID %s", e->d_name, dev);
          found = 1;
       }
    }
    closedir(d);
    if (!found)
-      printf("  No Intel GPU detected under /sys/class/drm\n");
+      say(M_BAD, "No Intel GPU detected");
 }
 
 static int
@@ -575,18 +732,35 @@ cmd_status(void)
    snprintf(manifest, sizeof(manifest), "%s/vulkan/implicit_layer.d/VkLayer_xess_xmx.json", data);
    snprintf(kdir, sizeof(kdir), "%s/xess-xmx/kernels", cache);
 
-   printf("=== xmxer status ===\n");
-   printf("  Manifest : %s (%s)\n", manifest, access(manifest, R_OK) == 0 ? "installed" : "missing");
+   int sys = system_layer_installed();
+   const char *base = sys ? SYS_SHARE : dest;
+
+   section("Installation");
+   if (sys)
+      say(M_OK, "system package");
+   else if (access(manifest, R_OK) == 0)
+      say(M_OK, "this user only");
+   else
+      say(M_BAD, "not installed (run 'xmxer install')");
+   if (sys && user_leftovers())
+      warn_leftovers();
+
+   section("Components");
+   const char *m = sys ? SYS_MANIFEST : manifest;
+   row(access(m, R_OK) == 0 ? M_OK : M_BAD, "Manifest", m);
    snprintf(p, sizeof(p), "%s/libVkLayer_xess_xmx.so", dest);
-   printf("  Layer SO : %s (%s)\n", p, access(p, R_OK) == 0 ? "ok" : "missing");
-   snprintf(p, sizeof(p), "%s/igdext64.dll", dest);
-   printf("  Shim DLL : %s (%s)\n", p, access(p, R_OK) == 0 ? "ok" : "missing");
-   snprintf(p, sizeof(p), "%s/ControlLib.dll", dest);
-   printf("  MFG DLL  : %s (%s)\n", p, access(p, R_OK) == 0 ? "ok" : "optional - needed for XeFG=2x..8x");
-   snprintf(p, sizeof(p), "%s/tools/cm-compile.sh", dest);
-   printf("  Compiler : %s (%s)\n", p, access(p, X_OK) == 0 ? "ok" : "missing");
-   snprintf(p, sizeof(p), "%s/igc", dest);
-   printf("  IGC dir  : %s (%s)\n", p, access(p, R_OK) == 0 ? "ok" : "missing");
+   const char *so = sys ? SYS_SO : p;
+   row(access(so, R_OK) == 0 ? M_OK : M_BAD, "Layer", so);
+   snprintf(p, sizeof(p), "%s/igdext64.dll", base);
+   row(access(p, R_OK) == 0 ? M_OK : M_BAD, "Shim DLL", p);
+   snprintf(p, sizeof(p), "%s/ControlLib.dll", base);
+   row(access(p, R_OK) == 0 ? M_OK : M_INFO, "MFG DLL", p);
+   snprintf(p, sizeof(p), "%s/tools/cm-compile.sh", base);
+   row(access(p, X_OK) == 0 ? M_OK : M_BAD, "Script", p);
+   snprintf(p, sizeof(p), "%s/igc", system_compiler_installed() ? SYS_SHARE : dest);
+   row(access(p, R_OK) == 0 ? M_OK : M_BAD, "Compiler", p);
+
+   section("Hardware");
    detect_intel_gpus();
 
    int nkern = 0;
@@ -600,7 +774,8 @@ cmd_status(void)
       }
       closedir(d);
    }
-   printf("  Cached kernels: %d (%s)\n", nkern, kdir);
+   section("Cache");
+   say(M_INFO, "%d compiled kernel(s) in %s", nkern, kdir);
    return 0;
 }
 
@@ -611,16 +786,17 @@ cmd_logs(void)
    xdg_cache_home(cache, sizeof(cache));
    snprintf(logp, sizeof(logp), "%s/xess-xmx/compile.log", cache);
 
-   printf("=== Prefix status ===\n");
+   section("Prefix status");
    int found = 0;
    for_each_steam_prefix(cb_logs, &found);
    if (!found)
-      printf("  No status.txt or anv_canary files found in Steam prefixes yet.\n");
+      say(M_INFO, "Nothing recorded in Steam prefixes yet.");
 
-   printf("\n=== compile.log (%s) ===\n", logp);
+   section("Compile log");
+   printf("  %s%s%s\n", DIM, logp, RESET);
    FILE *f = fopen(logp, "r");
    if (!f) {
-      printf("  (no compile.log yet)\n");
+      say(M_INFO, "No compile log yet.");
       return 0;
    }
    /* Print last ~4 KiB */
@@ -643,10 +819,16 @@ cmd_clear_cache(void)
    xdg_cache_home(cache, sizeof(cache));
    snprintf(kdir, sizeof(kdir), "%s/xess-xmx/kernels", cache);
    if (remove_tree(kdir) == 0)
-      printf("Cleared kernel cache: %s\n", kdir);
+      say(M_OK, "Cleared kernel cache: %s", kdir);
    else
-      printf("Kernel cache already empty or missing: %s\n", kdir);
+      say(M_INFO, "Kernel cache already empty: %s", kdir);
    return 0;
+}
+
+static void
+item(char key, const char *name, const char *hint)
+{
+   printf("  %s%s%c%s  %-22s %s%s%s\n", BOLD, CYAN, key, RESET, name, DIM, hint, RESET);
 }
 
 static void
@@ -654,16 +836,18 @@ menu(void)
 {
    char line[64];
    for (;;) {
-      printf("\n=== xmxer manager (xmxer) ===\n"
-             "  1) Install layer (lsfg-vk style, enable with XMX=true)\n"
-             "  2) Uninstall layer & restore .stock DLLs\n"
-             "  3) Status & GPU check\n"
-             "  4) View logs & prefix status\n"
-             "  5) Restore .stock DLLs in Steam prefixes\n"
-             "  6) Clear compiled kernel cache\n"
-             "  7) Fetch IGC compiler & check DLLs (~95 MB)\n"
-             "  0) Quit\n"
-             "Select [0-7]: ");
+      int sys = system_layer_installed();
+      printf("\n%s%s xmxer %s %sXeSS on Intel XMX cores%s\n", BOLD, g_color ? "\033[7;36m" : "", RESET, DIM, RESET);
+      printf("  %s%s%s\n\n", sys ? GREEN : DIM, sys ? "● installed by the system package" : "○ no system package", RESET);
+      item('1', "Install", sys ? "already done by the package" : "for this user");
+      item('2', "Uninstall", sys ? "remove per-user files only" : "and restore .stock DLLs");
+      item('3', "Status", "components and GPU");
+      item('4', "Logs", "prefix status and compile log");
+      item('5', "Restore DLLs", "in Steam prefixes");
+      item('6', "Clear cache", "compiled kernels");
+      item('7', "Fetch compiler", system_compiler_installed() ? "provided by the package" : "IGC, about 95 MB");
+      item('0', "Quit", "");
+      printf("\n  %s›%s ", BOLD, RESET);
       fflush(stdout);
       if (!fgets(line, sizeof(line), stdin))
          break;
@@ -676,7 +860,7 @@ menu(void)
       case '6': cmd_clear_cache(); break;
       case '7': cmd_fetch(); break;
       case '0': case 'q': case 'Q': return;
-      default: printf("Invalid option.\n"); break;
+      default: say(M_WARN, "Invalid option."); break;
       }
    }
 }
@@ -684,6 +868,8 @@ menu(void)
 int
 main(int argc, char **argv)
 {
+   const char *term = getenv("TERM"), *nc = getenv("NO_COLOR");
+   g_color = isatty(STDOUT_FILENO) && !(nc && nc[0]) && !(term && !strcmp(term, "dumb"));
    if (argc < 2) {
       menu();
       return 0;

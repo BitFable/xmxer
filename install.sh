@@ -62,6 +62,15 @@ case "${1:-install}" in
       ;;
 esac
 
+if [ -f /usr/lib/libVkLayer_xess_xmx.so ] && [ -f /usr/share/vulkan/implicit_layer.d/VkLayer_xess_xmx.json ]; then
+   echo "xmxer is already installed system-wide by the package manager."
+   echo "Nothing was copied or downloaded to your home directory."
+   if [ -e "$MANIFEST" ] || [ -e "$DEST" ] || [ -e "$HOME/.local/bin/xmxer" ]; then
+      echo "An older per-user copy overrides the package. Remove it with: $0 uninstall"
+   fi
+   exit 0
+fi
+
 echo "Installing xmxer into $DEST ..."
 mkdir -p "$DEST/tools" "$LAYER_DIR"
 
