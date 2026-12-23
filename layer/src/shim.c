@@ -44,6 +44,28 @@ self_dir_init(void)
    g_self_ok = true;
 }
 
+static bool
+is_proton_process(void)
+{
+   const char *force = getenv("XMX_FORCE_NON_PROTON");
+   if (force && !strcmp(force, "1"))
+      return true;
+   const char *wp = getenv("WINEPREFIX");
+   if (wp && wp[0])
+      return true;
+   const char *sc = getenv("STEAM_COMPAT_DATA_PATH");
+   if (sc && sc[0])
+      return true;
+   char exe[512];
+   ssize_t n = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
+   if (n > 0) {
+      exe[n] = 0;
+      if (strcasestr(exe, "wine") || strcasestr(exe, "proton"))
+         return true;
+   }
+   return false;
+}
+
 bool
 xmx_env_enabled(void)
 {
@@ -51,7 +73,7 @@ xmx_env_enabled(void)
    if (s >= 0)
       return s == 1;
    const char *v = getenv("XMX");
-   int on = (v && v[0] && (!strcasecmp(v, "true") || !strcmp(v, "1"))) ? 1 : 0;
+   int on = (v && v[0] && (!strcasecmp(v, "true") || !strcmp(v, "1")) && is_proton_process()) ? 1 : 0;
    atomic_store_explicit(&g_xmx_enabled, on, memory_order_relaxed);
    return on == 1;
 }

@@ -50,9 +50,14 @@ main(void)
    read_str("/tmp/xmx_unit_pfx/drive_c/windows/system32/ControlLib.dll", buf, sizeof(buf));
    assert(strcmp(buf, "ORIGINAL_CONTROLLIB") == 0);
 
-   /* Test XeFG and XeLL env var translation */
-   unsetenv("XMX");
+   /* Non-Proton safeguard: XMX=true without WINEPREFIX/STEAM_COMPAT_DATA_PATH stays off */
+   unsetenv("WINEPREFIX");
+   unsetenv("STEAM_COMPAT_DATA_PATH");
+   unsetenv("XMX_FORCE_NON_PROTON");
+   setenv("XMX", "true", 1);
    assert(!xmx_env_enabled());
+
+   /* Test XeFG, XeLL, and queue override env var translation */
    unsetenv("XESS_FG");
    unsetenv("IGDEXT_XELL_CAP");
    unsetenv("IGDEXT_XELL_GPU");
