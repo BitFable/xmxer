@@ -15,16 +15,21 @@ build() {
   local root="${XMX_SRC_DIR:-$startdir/..}"
   cd "$root"
 
+  make ctl
   bash layer/build.sh layer/out
 
-  cmake -S shim -B shim/build-mingw -G Ninja \
-    -DCMAKE_TOOLCHAIN_FILE="$root/shim/toolchain-mingw64.cmake" \
-    -DCMAKE_BUILD_TYPE=Release
-  cmake --build shim/build-mingw
+  # Unset Linux ELF flags from makepkg.conf when cross-compiling Windows PE DLLs
+  env -u CFLAGS -u CXXFLAGS -u CPPFLAGS -u LDFLAGS \
+    cmake -S shim -B shim/build-mingw -G Ninja \
+      -DCMAKE_TOOLCHAIN_FILE="$root/shim/toolchain-mingw64.cmake" \
+      -DCMAKE_BUILD_TYPE=Release
+  env -u CFLAGS -u CXXFLAGS -u CPPFLAGS -u LDFLAGS \
+    cmake --build shim/build-mingw
 
-  x86_64-w64-mingw32-gcc -O2 -shared -static \
-    -o controllib/ControlLib.dll controllib/ControlLib.c \
-    -ldxgi -ldxguid
+  env -u CFLAGS -u CXXFLAGS -u CPPFLAGS -u LDFLAGS \
+    x86_64-w64-mingw32-gcc -O2 -shared -static \
+      -o controllib/ControlLib.dll controllib/ControlLib.c \
+      -ldxgi -ldxguid
 
   if [ ! -d "$srcdir/xess-xmx-igc/igc" ]; then
     bash "$root/tools/get-igc.sh" "$srcdir/xess-xmx-igc"
@@ -33,6 +38,7 @@ build() {
 
 package() {
   local root="${XMX_SRC_DIR:-$startdir/..}"
+  install -Dm755 "$root/out/xmxer" "$pkgdir/usr/bin/xmxer"
   install -Dm755 "$root/layer/out/libVkLayer_xess_xmx.so" "$pkgdir/usr/lib/libVkLayer_xess_xmx.so"
   install -Dm644 "$root/shim/build-mingw/igdext64.dll" "$pkgdir/usr/share/xess-xmx/igdext64.dll"
   install -Dm644 "$root/controllib/ControlLib.dll" "$pkgdir/usr/share/xess-xmx/ControlLib.dll"

@@ -1,7 +1,7 @@
 CC ?= gcc
 CFLAGS ?= -std=c11 -O2 -Wall -Wextra -Werror -Wno-format-truncation
 
-.PHONY: all ctl layer test check-layer-deps clean
+.PHONY: all ctl layer pkgbuild test check-layer-deps clean
 
 all: ctl layer
 
@@ -23,6 +23,9 @@ check-layer-deps:
 
 layer: check-layer-deps
 	bash layer/build.sh layer/out
+
+pkgbuild:
+	cd packaging && XMX_SRC_DIR="$(CURDIR)" makepkg -fsi
 
 test:
 	mkdir -p out
