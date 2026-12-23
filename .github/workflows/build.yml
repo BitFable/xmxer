@@ -32,6 +32,7 @@ jobs:
 
       - name: Build libVkLayer_xess_xmx.so, igdext64.dll, and ControlLib.dll
         run: |
+          make ctl
           bash layer/build.sh layer/out
           cmake -S shim -B shim/build-mingw -G Ninja \
             -DCMAKE_TOOLCHAIN_FILE="$PWD/shim/toolchain-mingw64.cmake" \
@@ -47,8 +48,8 @@ jobs:
       - name: Package release zip with install.sh
         run: |
           mkdir -p dist/xmxer/tools
-          cp install.sh dist/xmxer/
-          chmod +x dist/xmxer/install.sh
+          cp out/xmxer install.sh dist/xmxer/
+          chmod +x dist/xmxer/xmxer dist/xmxer/install.sh
           cp layer/out/libVkLayer_xess_xmx.so dist/xmxer/
           cp layer/VkLayer_xess_xmx.json dist/xmxer/
           cp shim/build-mingw/igdext64.dll dist/xmxer/

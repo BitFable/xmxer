@@ -40,7 +40,7 @@ do_uninstall() {
          restore_stock_dir "$s32" "ControlLib.dll"
       done
    done
-   rm -f "$MANIFEST"
+   rm -f "$MANIFEST" "$HOME/.local/bin/xmxer"
    rm -rf "$DEST"
    echo "Done."
 }
@@ -68,6 +68,12 @@ mkdir -p "$DEST/tools" "$LAYER_DIR"
 [ -f "$HERE/libVkLayer_xess_xmx.so" ] || { echo "ERROR: libVkLayer_xess_xmx.so not found in $HERE" >&2; exit 1; }
 install -m755 "$HERE/libVkLayer_xess_xmx.so" "$DEST/libVkLayer_xess_xmx.so"
 echo "  [ok] libVkLayer_xess_xmx.so"
+
+if [ -f "$HERE/xmxer" ]; then
+   mkdir -p "$HOME/.local/bin"
+   install -m755 "$HERE/xmxer" "$HOME/.local/bin/xmxer"
+   echo "  [ok] $HOME/.local/bin/xmxer"
+fi
 
 for dll in igdext64.dll ControlLib.dll; do
    if [ -f "$HERE/$dll" ]; then
