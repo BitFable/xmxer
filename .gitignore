@@ -8,3 +8,5 @@ packaging/src/
 *.tmp
 igc/
 tools/embedded_scripts.h
+shim/build-mingw
+controllib/ControlLib.dll
