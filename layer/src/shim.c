@@ -88,6 +88,29 @@ xmx_self_dir(char *buf, size_t len)
    return true;
 }
 
+bool
+xmx_package_file(const char *file, bool own_only, char *buf, size_t len)
+{
+   static const char *const roots[] = { "", "/run/host" };
+   char so[1024], lib[64];
+   Dl_info info;
+   char *real = NULL;
+   /* the container loads the library through a symlink to the host's file */
+   if (dladdr((void *)(uintptr_t)xmx_package_file, &info) && info.dli_fname)
+      real = realpath(info.dli_fname, NULL);
+   snprintf(so, sizeof(so), "%s", real ? real : "");
+   free(real);
+   for (size_t i = 0; i < sizeof(roots) / sizeof(roots[0]); i++) {
+      snprintf(lib, sizeof(lib), "%s/usr/lib/", roots[i]);
+      if (own_only && strncmp(so, lib, strlen(lib)) != 0)
+         continue;
+      snprintf(buf, len, "%s/usr/share/xess-xmx/%s", roots[i], file);
+      if (access(buf, R_OK) == 0)
+         return true;
+   }
+   return false;
+}
+
 static bool
 mkdir_p(const char *path)
 {
@@ -204,11 +227,8 @@ find_bundled_named(const char *env_var, const char *filename, char *buf, size_t 
          return true;
    }
    /* the package's layer uses the package's files, not those left by an older per-user install */
-   if (!strcmp(self, "/usr/lib")) {
-      snprintf(buf, len, "/usr/share/xess-xmx/%s", filename);
-      if (access(buf, R_OK) == 0)
-         return true;
-   }
+   if (xmx_package_file(filename, true, buf, len))
+      return true;
    const char *xdg = getenv("XDG_DATA_HOME");
    const char *home = getenv("HOME");
    if (xdg && xdg[0] == '/') {
@@ -220,10 +240,7 @@ find_bundled_named(const char *env_var, const char *filename, char *buf, size_t 
       if (access(buf, R_OK) == 0)
          return true;
    }
-   snprintf(buf, len, "/usr/share/xess-xmx/%s", filename);
-   if (access(buf, R_OK) == 0)
-      return true;
-   return false;
+   return xmx_package_file(filename, false, buf, len);
 }
 
 static void

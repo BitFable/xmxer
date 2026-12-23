@@ -137,11 +137,8 @@ helper_path(char *buf, size_t len)
    }
    char self[512];
    if (xmx_self_dir(self, sizeof(self))) {
-      if (!strcmp(self, "/usr/lib")) {
-         snprintf(buf, len, "/usr/share/xess-xmx/tools/cm-compile.sh");
-         if (access(buf, R_OK) == 0)
-            return true;
-      }
+      if (xmx_package_file("tools/cm-compile.sh", true, buf, len))
+         return true;
       static const char *const rels[] = {
          "tools/cm-compile.sh",
          "../tools/cm-compile.sh",
@@ -164,10 +161,7 @@ helper_path(char *buf, size_t len)
       if (access(buf, R_OK) == 0)
          return true;
    }
-   snprintf(buf, len, "/usr/share/xess-xmx/tools/cm-compile.sh");
-   if (access(buf, R_OK) == 0)
-      return true;
-   return false;
+   return xmx_package_file("tools/cm-compile.sh", false, buf, len);
 }
 
 uint32_t

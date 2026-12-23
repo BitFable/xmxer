@@ -11,6 +11,10 @@ bool xmx_env_enabled(void);
 /* Cached directory containing libVkLayer_xess_xmx.so (or false if dladdr fails). */
 bool xmx_self_dir(char *buf, size_t len);
 
+/* The pacman package's share directory holding `file` (a path below it). Proton runs games in the Steam Runtime
+ * container, where the host's /usr is /run/host/usr. own_only: only if this library is the package's. */
+bool xmx_package_file(const char *file, bool own_only, char *buf, size_t len);
+
 /* Install bundled igdext64.dll into WINEPREFIX (backing up existing as .stock) and register atexit restore.
  * Safe to call repeatedly; returns true if at least one destination was ensured. */
 bool xmx_shim_apply(const char *wineprefix);
