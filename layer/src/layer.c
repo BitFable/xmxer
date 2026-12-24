@@ -152,6 +152,7 @@ maps_init(void)
 }
 
 struct xinstance {
+   bool pass;                   /* the layer stays out of the way: no hooks, nothing hidden */
    VkInstance handle;
    PFN_vkGetInstanceProcAddr gipa;
    PFN_vkDestroyInstance DestroyInstance;
@@ -259,6 +260,7 @@ struct xlayer_set;   /* the layer's descriptor set layout for one mutable type l
 struct xtemplate;
 
 struct xdevice {
+   bool pass;                   /* the layer stays out of the way: no hooks, nothing hidden */
    uint64_t key;                /* the loader's dispatch key of the device */
    VkDevice handle;
    VkPhysicalDevice phys;
@@ -5663,7 +5665,9 @@ x_EnumerateDeviceExtensionProperties(VkPhysicalDevice phys, const char *layer, u
    r = in->EnumerateDeviceExtensionProperties(phys, layer, &m, all);
    uint32_t k = 0;
    const char *heap_env = getenv("XESS_HEAP");
-   const bool allow_heap = heap_env && !strcmp(heap_env, "1");
+   /* VK_EXT_descriptor_heap stays visible: without it vkd3d-proton falls back to a slower binding model, and the
+    * layer serves XeSS' kernels in heap mode (replace_heap). XESS_HEAP=0 hides it again. */
+   const bool allow_heap = !heap_env || strcmp(heap_env, "0") != 0;
    for (uint32_t i = 0; i < m; i++) {
       if (!strcmp(all[i].extensionName, "VK_EXT_shader_module_identifier"))
          continue;
@@ -5729,7 +5733,11 @@ x_CreateInstance(const VkInstanceCreateInfo *ci, const VkAllocationCallbacks *al
    in->handle = *out;
    in->gipa = gipa;
    in->DestroyInstance = (PFN_vkDestroyInstance)gipa(*out, "vkDestroyInstance");
-   if (!xmx_env_enabled()) {
+   /* XeSS reaches the XMX units through D3D12, which is vkd3d-proton. Every other application (DXVK, native Vulkan,
+    * and everything while XMX is unset) gets the driver's own functions and extensions. */
+   in->pass = !xmx_env_enabled() ||
+              !xmx_engine_is_vkd3d(ci->pApplicationInfo ? ci->pApplicationInfo->pEngineName : NULL);
+   if (in->pass) {
       xmap_put(&instances, DKEY(*out), in);
       return r;
    }
@@ -5802,6 +5810,7 @@ pass_CreateDevice(VkPhysicalDevice phys, const VkDeviceCreateInfo *ci, const VkA
       free(d);
       return r;
    }
+   d->pass = true;
    d->handle = *out;
    d->key = DKEY(*out);
    d->gdpa = gdpa;
@@ -5968,13 +5977,13 @@ layer_device_proc(VkDevice device, const char *name)
 EXPORT VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL
 xmx_GetDeviceProcAddr(VkDevice device, const char *name)
 {
-   if (!xmx_env_enabled()) {
+   struct xdevice *pd = dev_of(device);
+   if (!xmx_env_enabled() || (pd && pd->pass)) {
       if (!strcmp(name, "vkGetDeviceProcAddr"))
          return (PFN_vkVoidFunction)xmx_GetDeviceProcAddr;
       if (!strcmp(name, "vkDestroyDevice"))
          return (PFN_vkVoidFunction)pass_DestroyDevice;
-      struct xdevice *d = dev_of(device);
-      return d ? d->gdpa(device, name) : NULL;
+      return pd ? pd->gdpa(device, name) : NULL;
    }
    PFN_vkVoidFunction pf = layer_device_proc(device, name);
    if (pf && xsub_mode() == XSUB_DROP) {
@@ -6018,26 +6027,36 @@ layer_instance_proc(VkInstance instance, const char *name)
    return in ? in->gipa(instance, name) : NULL;
 }
 
+static PFN_vkVoidFunction
+pass_instance_proc(VkInstance instance, const char *name)
+{
+   if (!strcmp(name, "vkCreateInstance"))
+      return (PFN_vkVoidFunction)x_CreateInstance;
+   if (!strcmp(name, "vkDestroyInstance"))
+      return (PFN_vkVoidFunction)x_DestroyInstance;
+   if (!strcmp(name, "vkGetInstanceProcAddr"))
+      return (PFN_vkVoidFunction)xmx_GetInstanceProcAddr;
+   if (!strcmp(name, "vkGetDeviceProcAddr"))
+      return (PFN_vkVoidFunction)xmx_GetDeviceProcAddr;
+   if (!instance)
+      return NULL;
+   if (!strcmp(name, "vkCreateDevice"))
+      return (PFN_vkVoidFunction)pass_CreateDevice;
+   call_once(&maps_once, maps_init);
+   struct xinstance *in = xmap_get(&instances, DKEY(instance));
+   return in ? in->gipa(instance, name) : NULL;
+}
+
 EXPORT VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL
 xmx_GetInstanceProcAddr(VkInstance instance, const char *name)
 {
-   if (!xmx_env_enabled()) {
-      if (!strcmp(name, "vkCreateInstance"))
-         return (PFN_vkVoidFunction)x_CreateInstance;
-      if (!strcmp(name, "vkDestroyInstance"))
-         return (PFN_vkVoidFunction)x_DestroyInstance;
-      if (!strcmp(name, "vkGetInstanceProcAddr"))
-         return (PFN_vkVoidFunction)xmx_GetInstanceProcAddr;
-      if (!strcmp(name, "vkGetDeviceProcAddr"))
-         return (PFN_vkVoidFunction)xmx_GetDeviceProcAddr;
-      if (instance) {
-         if (!strcmp(name, "vkCreateDevice"))
-            return (PFN_vkVoidFunction)pass_CreateDevice;
-         call_once(&maps_once, maps_init);
-         struct xinstance *in = xmap_get(&instances, DKEY(instance));
-         return in ? in->gipa(instance, name) : NULL;
-      }
-      return NULL;
+   if (!xmx_env_enabled())
+      return pass_instance_proc(instance, name);
+   if (instance) {
+      call_once(&maps_once, maps_init);
+      struct xinstance *in = xmap_get(&instances, DKEY(instance));
+      if (in && in->pass)
+         return pass_instance_proc(instance, name);
    }
    PFN_vkVoidFunction pf = layer_instance_proc(instance, name);
    /* (only for the names sub_instance_proc has something for: the loader asks for others before the layer has
