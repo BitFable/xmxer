@@ -1,46 +1,13 @@
-**xmxer** is a lightweight Vulkan layer that hooks into games running under Proton enabling Intel's **XeSS** to work on **XMX cores** on Linux.
+# xmxer
 
-### What it does
-- When **`XMX=true`** is set, the layer automatically backs up the game prefix's `igdext64.dll` as `igdext64.dll.stock`, copies the shim in, hides incompatible `vkd3d-proton` descriptor extensions, compiles XeSS CM kernels on first run, and writes a one-line `ACTIVE` / `FALLBACK` status to `drive_c/igdext_kernels/status.txt` and `stderr`.
-- When **`XMX=true`** is missing, the layer **only** checks for a backed-up `igdext64.dll.stock` file and `ControlLib.dll.stock` and restores it. If none exists, it exits straight through without doing anything.
-- **XeSS Frame Generation (2x)** works automatically with `XMX=true` in games that ship XeSS-FG.
-- **Multi-Frame Generation (`XeFG=2x`..`5x` / `6x`, experimental `7x`/`8x`)** translates to `XESS_FG=<n>` and uses `ControlLib.dll`.
-- **XeLL low-latency (`XeLL=true` / `XeLL=false` / `XESS_LL=...`)** translates to `IGDEXT_XELL_CAP=auto` / `off` and sets `IGDEXT_XELL_GPU=1` when enabled (default).
+A Vulkan layer that lets XeSS use the XMX units on Intel GPUs in Proton games. It also unlocks XeMFG and XeLL.
 
-## Usage
+Tested working on the B580 on Cachyos
 
-### Option A: Release zip (`install.sh`)
-1. Extract `xmxer-linux-x86_64.zip` and run:
-   ```sh
-   ./install.sh
-   ```
-   This installs `libVkLayer_xess_xmx.so`, `igdext64.dll`, `ControlLib.dll`, and helper scripts into `~/.local/share/xess-xmx/`, registers the Vulkan layer manifest, and fetches the SHA-256-pinned IGC `v2.10.10` + `ocloc` compiler (~95 MB) online into `~/.local/share/xess-xmx/igc/`.
-   *(Pass `--no-fetch` to skip downloading IGC, or `uninstall` to remove everything and restore `.stock` DLLs.)*
+## What you need
 
-### Option B: Arch / CachyOS package (`.pkg.tar.zst`)
-1. Install with `pacman`:
-   ```sh
-   sudo pacman -U xmxer-0.1.0-1-x86_64.pkg.tar.zst
-   ```
-   This installs everything under `pacman` tracking — `/usr/lib/libVkLayer_xess_xmx.so`, `/usr/share/vulkan/implicit_layer.d/VkLayer_xess_xmx.json`, `/usr/share/xess-xmx/igdext64.dll`, `/usr/share/xess-xmx/ControlLib.dll`, `/usr/share/xess-xmx/tools/`, and `/usr/share/xess-xmx/igc/` (IGC `v2.10.10` + `ocloc`).
-2. To uninstall:
-   ```sh
-   sudo pacman -Rns xmxer
-   ```
-   *(Optionally clear the compiled kernel cache with `rm -rf ~/.cache/xess-xmx`.)*
-
-### Game Launch Options
-- Enable XeSS XMX (and native 2x XeSS-FG + XeLL):
-  ```sh
-  XMX=true %command%
-  ```
-- With Multi-Frame Generation and explicit XeLL pacing:
-  ```sh
-  XMX=true XeFG=4x XeLL=true %command%
-  ```
-  *(Supported `XeFG` values: `2x`, `3x`, `4x`, `5x`, `6x`, and experimental `7x`/`8x`  you can also not use the `x` at the end but it looks nicer. Turn XeLL off with `XeLL=false`.)*
-- To disable it, remove `XMX=true` from the launch options. Any backed-up `igdext64.dll.stock` (and `ControlLib.dll.stock`) is restored automatically upon next launch.
-- For **OptiScaler**, set `Dxgi=false` under `[Spoofing]` in `OptiScaler.ini`.
+- An Xe2 or Xe3 GPU.
+- Mesa's Intel Vulkan driver, version 26.1, 26.3 or 27.0.
 
 ## Releases
 
@@ -58,46 +25,95 @@ Each release includes the following assets:
   - `tools/get-igc.sh`
 - `xmxer-0.1.0-1-x86_64.pkg.tar.zst` Arch Linux package compatible with Arch-based distributions, including CachyOS.
 
-## Build from Source
+## Building from Source
 
-### Arch / CachyOS
+
+### Arch and CachyOS
+
 ```sh
-sudo pacman -S cmake gcc glslang mingw-w64-gcc ninja python vulkan-headers make
-bash layer/build.sh layer/out
-cmake -S shim -B shim/build-mingw -G Ninja -DCMAKE_TOOLCHAIN_FILE="$PWD/shim/toolchain-mingw64.cmake" -DCMAKE_BUILD_TYPE=Release
-cmake --build shim/build-mingw
-x86_64-w64-mingw32-gcc -O2 -shared -static -o controllib/ControlLib.dll controllib/ControlLib.c -ldxgi -ldxguid
-make test
+sudo pacman -S --needed base-devel git cmake ninja glslang mingw-w64-gcc python vulkan-headers vulkan-icd-loader curl
+git clone https://github.com/BitFable/xmxer.git
+cd xmxer
+make install
 ```
 
-### Ubuntu / Debian
-```sh
-sudo apt update
-sudo apt install -y cmake gcc glslang-tools mingw-w64 ninja-build python3 libvulkan-dev make
-make test
-```
-*(If your distro's `vulkan-headers` is older than 1.4 / lacks `VK_KHR_pipeline_binary`, clone `KhronosGroup/Vulkan-Headers` at `vulkan-sdk-1.4.350.1` and pass `VULKAN_HEADERS=/path/to/Vulkan-Headers bash layer/build.sh layer/out`.)*
+If you'd rather have pacman keep track of it, run `make pkgbuild` instead of `make install`.
 
-### Fedora
-```sh
-sudo dnf install cmake gcc glslang mingw64-gcc ninja-build python3 vulkan-headers make
-make test
-```
+### Ubuntu 26.04+ and Debian 13+
 
-### openSUSE
+Older releases have a MinGW that is too old to build the DLL.
+
 ```sh
-sudo zypper install cmake gcc glslang mingw64-cross-gcc ninja python3 vulkan-headers make
-make test
+sudo apt install build-essential git cmake ninja-build glslang-tools mingw-w64 python3 libvulkan-dev curl zstd
+git clone --depth 1 -b vulkan-sdk-1.4.350.1 https://github.com/KhronosGroup/Vulkan-Headers.git ~/Vulkan-Headers
+git clone https://github.com/BitFable/xmxer.git
+cd xmxer
+VULKAN_HEADERS=~/Vulkan-Headers make install
 ```
 
-## License & Credits
+NOTE: Mesa 26.1 or newer is needed on Ubuntu and Debian.
 
-This project is released under the **[`Unabandon Public License`](LICENSE.md)**.
+`make install` also downloads Intel's kernel compiler (about 95 MB). If that fails, run `xmxer fetch` later.
+The `xmxer` command goes in `~/.local/bin`, so make sure that's in your `PATH`.
 
-Third-party components included in this repository keep their own licenses:
+## Use
 
-| Component | Path | License |
-|---|---|---|
-| **[xess-xmx-linux](https://github.com/HHHHanasak1/xess-xmx-linux)** core `VK_LAYER_XESS_xmx` Vulkan layer, `controllib/`, `tools/cm-compile.sh`, `tools/get-igc.sh`, and `igdext64.dll` shim additions | `common/`, `layer/`, `controllib/`, `tools/`, `shim/src/dll/` | [MIT License](https://github.com/HHHHanasak1/xess-xmx-linux/?tab=License-1-ov-file) |
-| **[BLAKE3](https://github.com/BLAKE3-team/BLAKE3)** kernel binary hashing | `layer/third_party/blake3/` | [CC0-1.0](layer/third_party/blake3/LICENSE_CC0) / [Apache-2.0](layer/third_party/blake3/LICENSE_A2) |
-| **[dxvk-igdext](https://github.com/GameTechDev/dxvk-igdext)** base of the `igdext64.dll` shim (includes `d3dext-sdk/` headers and `DxvkInterfaces.h` adapted from DXVK) | `shim/` | [MIT License](shim/LICENSE.md) ([DXVK / third-party notices](shim/dxvk-igdext_third-party-programs.md)) |
+Add this to the game's launch options:
+
+```sh
+XMX=true %command%
+```
+
+Frame generation and XeLL:
+
+```sh
+XMX=true XeFG=4x XeLL=true %command%
+```
+
+`XeFG` takes 2x to 6x. 7x and 8x are experimental.
+
+The first launch or the second launch will be slow due to kernel compilation.
+
+To see if it worked, launch with `PROTON_LOG=1` and search the log for `xess-xmx`. You want `ACTIVE`.
+`FALLBACK` comes with a reason.
+
+### OptiScaler
+
+Multi-frame generation and XeLL works with it but I myself can't tell if the upscaler is using the XMX path, a proper comparison is needed. To make the game itelf expose XeSS in their settings under Optiscaler set `Dxgi=false` under `[Spoofing]` in `OptiScaler.ini`.
+
+### Other games
+
+The layer only does anything for D3D12 games under proton with `XMX=true`. DXVK games, native Vulkan games and
+anything launched without `XMX=true` call the driver directly.
+
+To stop the layer from loading at all, set `XMX_DISABLE=1`.
+
+### Descriptor heaps
+
+`VK_EXT_descriptor_heap` is left on. If a game has a black screen, broken image or XeSS falls back to DP4a, try
+`XESS_HEAP=0`.
+
+`VK_EXT_descriptor_buffer` is hidden from D3D12 games with `XMX=true`, because the XeSS kernels can't use it.
+
+## Uninstall
+
+```sh
+make uninstall              # if you used make install
+sudo pacman -Rns xmxer      # if you used make pkgbuild
+rm -rf ~/.cache/xess-xmx    # compiled kernels
+```
+
+## Credits and license
+
+Based on [xess-xmx-linux](https://github.com/HHHHanasak1/xess-xmx-linux) by HHHHanasak1.
+
+xmxer is under the [Unabandon Public License](LICENSE.md).
+
+The third party licenses:
+
+- xess-xmx-linux (`common/`, `layer/`, `controllib/`, `tools/`, `shim/src/dll/`):
+  [MIT](https://github.com/HHHHanasak1/xess-xmx-linux/?tab=License-1-ov-file)
+- [BLAKE3](https://github.com/BLAKE3-team/BLAKE3) (`layer/third_party/blake3/`):
+  [CC0](layer/third_party/blake3/LICENSE_CC0) or [Apache 2.0](layer/third_party/blake3/LICENSE_A2)
+- [dxvk-igdext](https://github.com/GameTechDev/dxvk-igdext) (`shim/`): [MIT](shim/LICENSE.md),
+  [third party notices](shim/dxvk-igdext_third-party-programs.md)

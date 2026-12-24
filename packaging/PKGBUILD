@@ -1,9 +1,10 @@
 # Maintainer: BitFable <suspiciousfella@proton.me>
 pkgname=xmxer
 pkgver=0.1.0
-pkgrel=4
+pkgrel=5
 pkgdesc="Vulkan layer to enable Intel XeSS, XeFG, and XeLL on XMX cores"
 arch=('x86_64')
+options=('!debug')
 url="https://github.com/BitFable/xmxer"
 license=('custom:UPL')
 depends=('glibc' 'vulkan-icd-loader')

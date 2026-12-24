@@ -17,67 +17,83 @@ permissions:
   contents: write
 
 jobs:
-  build-linux:
+  zip:
     runs-on: ubuntu-latest
-    # Built in Arch Linux container (compatible with CachyOS).
-    # To switch to a CachyOS image, replace with: cachyos/cachyos:latest
+    # 24.04's MinGW is too old to build igdext64.dll
+    container: ubuntu:26.04
+    env:
+      VULKAN_HEADERS: /tmp/Vulkan-Headers
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      - name: Install build dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends build-essential git ca-certificates cmake ninja-build \
+            glslang-tools mingw-w64 python3 libvulkan-dev mesa-vulkan-drivers curl zip zstd
+
+      - uses: actions/checkout@v4
+
+      - name: Get Vulkan headers
+        run: git clone --depth 1 -b vulkan-sdk-1.4.350.1 https://github.com/KhronosGroup/Vulkan-Headers.git "$VULKAN_HEADERS"
+
+      - name: Build
+        run: make dist
+
+      - name: Test
+        run: |
+          make test
+          make test-layer
+
+      - name: Package release zip
+        run: |
+          mkdir -p dist
+          cp -r out/dist dist/xmxer
+          cp layer/VkLayer_xess_xmx.json LICENSE.md README.md dist/xmxer/
+          chmod +x dist/xmxer/xmxer dist/xmxer/install.sh
+          (cd dist && zip -r xmxer-linux-x86_64.zip xmxer)
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: xmxer-zip
+          path: dist/xmxer-linux-x86_64.zip
+          if-no-files-found: error
+
+  arch-package:
+    runs-on: ubuntu-latest
     container: archlinux:base-devel
     steps:
       - name: Install build dependencies
         run: |
           pacman -Syu --noconfirm --needed \
-            git gcc glslang python vulkan-headers cmake ninja mingw-w64-gcc curl zip zstd tar
+            git gcc glslang python vulkan-headers cmake ninja mingw-w64-gcc curl zstd tar
 
       - uses: actions/checkout@v4
 
-      - name: Build libVkLayer_xess_xmx.so, igdext64.dll, and ControlLib.dll
-        run: |
-          make ctl
-          bash layer/build.sh layer/out
-          cmake -S shim -B shim/build-mingw -G Ninja \
-            -DCMAKE_TOOLCHAIN_FILE="$PWD/shim/toolchain-mingw64.cmake" \
-            -DCMAKE_BUILD_TYPE=Release
-          cmake --build shim/build-mingw
-          x86_64-w64-mingw32-gcc -O2 -shared -static \
-            -o controllib/ControlLib.dll controllib/ControlLib.c \
-            -ldxgi -ldxguid
-
-      - name: Run shim unit tests
-        run: make test
-
-      - name: Package release zip with install.sh
-        run: |
-          mkdir -p dist/xmxer/tools
-          cp out/xmxer install.sh dist/xmxer/
-          chmod +x dist/xmxer/xmxer dist/xmxer/install.sh
-          cp layer/out/libVkLayer_xess_xmx.so dist/xmxer/
-          cp layer/VkLayer_xess_xmx.json dist/xmxer/
-          cp shim/build-mingw/igdext64.dll dist/xmxer/
-          cp controllib/ControlLib.dll dist/xmxer/
-          cp tools/cm-compile.sh tools/get-igc.sh dist/xmxer/tools/
-          cp LICENSE.md README.md dist/xmxer/
-          (cd dist && zip -r xmxer-linux-x86_64.zip xmxer)
-
-      - name: Build Arch/CachyOS .pkg.tar.zst
+      - name: Build .pkg.tar.zst
         run: |
           useradd -m builder
           chown -R builder:builder "$PWD"
           su - builder -c "cd '$PWD/packaging' && XMX_SRC_DIR='$PWD' makepkg -f --nodeps"
-          cp packaging/*.pkg.tar.zst dist/
 
-      - name: Upload build artifacts
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v4
         with:
-          name: xmxer-linux
-          path: |
-            dist/xmxer-linux-x86_64.zip
-            dist/*.pkg.tar.zst
+          name: xmxer-arch
+          path: packaging/*.pkg.tar.zst
+          if-no-files-found: error
 
-      - name: Publish optional GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v') || github.event.inputs.create_release == true
-        uses: softprops/action-gh-release@v2
+  release:
+    needs: [ zip, arch-package ]
+    if: startsWith(github.ref, 'refs/tags/v') || inputs.create_release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
         with:
-          files: |
-            dist/xmxer-linux-x86_64.zip
-            dist/*.pkg.tar.zst
+          path: dist
+          merge-multiple: true
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('build-{0}', github.run_number) }}
+          target_commitish: ${{ github.sha }}
+          files: dist/*
           generate_release_notes: true
