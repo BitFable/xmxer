@@ -17,12 +17,14 @@ Each release includes the following assets:
 
 - `xmxer-linux-x86_64.zip` release archive containing:
   - `install.sh`
+  - `xmxer`
   - `libVkLayer_xess_xmx.so`
   - `VkLayer_xess_xmx.json`
   - `igdext64.dll`
   - `ControlLib.dll`
   - `tools/cm-compile.sh`
   - `tools/get-igc.sh`
+  - `License.md`
 - `xmxer-0.1.0-1-x86_64.pkg.tar.zst` Arch Linux package compatible with Arch-based distributions, including CachyOS.
 
 ## Building from Source

@@ -48,7 +48,7 @@ jobs:
         run: |
           mkdir -p dist
           cp -r out/dist dist/xmxer
-          cp layer/VkLayer_xess_xmx.json LICENSE.md README.md dist/xmxer/
+          cp layer/VkLayer_xess_xmx.json LICENSE.md dist/xmxer/
           chmod +x dist/xmxer/xmxer dist/xmxer/install.sh
           (cd dist && zip -r xmxer-linux-x86_64.zip xmxer)
 
