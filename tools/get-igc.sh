@@ -16,11 +16,14 @@ if [ "$IGC_TAG" = v2.10.10 ]; then IGC_SHA256="${IGC_SHA256:-ec3b8e6bb3d6371d3b9
 if [ "$NEO_TAG" = 25.18.33578.6 ]; then NEO_SHA256="${NEO_SHA256:-c772db8891539890237d50c357af1480b22cbd859c0b8afb5355f605a818d758}"; fi
 W=$(mktemp -d)
 trap 'rm -rf "$W"' EXIT
+# GitHub limits anonymous API calls per address, which shared CI runners use up; GITHUB_TOKEN, if set, is sent along
+AUTH=()
+[ -z "${GITHUB_TOKEN:-}" ] || AUTH=(-H "Authorization: Bearer $GITHUB_TOKEN")
 fetch() { # <repo> <tag> <name regex> <exclude regex> <sha256 variable> <dest>
   local repo=$1 tag=$2 inc=$3 exc=$4 var=$5 dest=$6 u sum want
   want=${!var:-}
   mkdir -p "$dest"
-  for u in $(curl -s "https://api.github.com/repos/$repo/releases/tags/$tag" | grep browser_download_url | grep -E "$inc" | grep -v -E "$exc" | cut -d\" -f4); do
+  for u in $(curl -s --retry 3 ${AUTH[@]+"${AUTH[@]}"} "https://api.github.com/repos/$repo/releases/tags/$tag" | grep browser_download_url | grep -E "$inc" | grep -v -E "$exc" | cut -d\" -f4); do
     echo "fetching $(basename "$u")"
     curl -sfL -o "$W/pkg.deb" "$u" || { echo "get-igc: download failed: $u (nothing was changed)"; exit 1; }
     sum=$(sha256sum "$W/pkg.deb" | cut -d' ' -f1)
