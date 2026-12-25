@@ -32,6 +32,11 @@ jobs:
             glslang-tools mingw-w64 python3 libvulkan-dev mesa-vulkan-drivers curl zip zstd
 
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # the version comes from the latest tag
+
+      - name: Let git read the checkout
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
 
       - name: Get Vulkan headers
         run: git clone --depth 1 -b vulkan-sdk-1.4.350.1 https://github.com/KhronosGroup/Vulkan-Headers.git "$VULKAN_HEADERS"
@@ -68,6 +73,8 @@ jobs:
             git gcc glslang python vulkan-headers cmake ninja mingw-w64-gcc curl zstd tar
 
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # the version comes from the latest tag
 
       - name: Build .pkg.tar.zst
         env:

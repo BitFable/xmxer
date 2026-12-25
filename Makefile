@@ -8,7 +8,7 @@ all: ctl layer
 ctl: tools/cm-compile.sh tools/get-igc.sh tools/embed_scripts.py tools/xmxer.c
 	python3 tools/embed_scripts.py
 	mkdir -p out
-	$(CC) $(CFLAGS) -o out/xmxer tools/xmxer.c
+	$(CC) $(CFLAGS) -DXMXER_VERSION="\"$$(sh tools/version.sh)\"" -o out/xmxer tools/xmxer.c
 
 check-layer-deps:
 	@command -v glslangValidator >/dev/null 2>&1 || { \
