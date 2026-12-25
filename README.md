@@ -108,6 +108,10 @@ To stop the layer from loading at all, set `XMX_DISABLE=1`.
 
 `VK_EXT_descriptor_buffer` is hidden from D3D12 games with `XMX=true`, because the XeSS kernels can't use it.
 
+## Staying current
+
+[docs/SYNCING.md](docs/SYNCING.md) explains how to pull in changes from xess-xmx-linux.
+
 ## Uninstall
 
 ```sh
