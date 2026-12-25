@@ -11,6 +11,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 #include <stdarg.h>
 #include "embedded_scripts.h"
@@ -435,6 +436,24 @@ cb_restore(const char *appid, const char *pfx, void *ctx)
    }
 }
 
+/* one line per XeSS part: did its kernels run on XMX since the last launch wrote status.txt? (note_ran) */
+static void
+show_ran(const char *pfx, const char *file, const char *what, time_t launched)
+{
+   char path[PATH_MAX + 64];
+   struct stat st;
+   snprintf(path, sizeof(path), "%s/drive_c/igdext_kernels/%s", pfx, file);
+   if (stat(path, &st) != 0) {
+      printf("    %-17s %snever seen on XMX%s\n", what, DIM, RESET);
+   } else if (st.st_mtime >= launched) {
+      printf("    %-17s %sran on XMX%s\n", what, GREEN, RESET);
+   } else {
+      char when[32];
+      strftime(when, sizeof(when), "%Y-%m-%d %H:%M", localtime(&st.st_mtime));
+      printf("    %-17s %snot in the last run (last on XMX %s)%s\n", what, YELLOW, when, RESET);
+   }
+}
+
 static void
 cb_logs(const char *appid, const char *pfx, void *ctx)
 {
@@ -454,6 +473,11 @@ cb_logs(const char *appid, const char *pfx, void *ctx)
       while (l && (line[l - 1] == '\n' || line[l - 1] == '\r'))
          line[--l] = 0;
       say(strstr(line, "FALLBACK") ? M_WARN : M_OK, "%s\n    %s", appid, line);
+      struct stat st;
+      if (!strstr(line, "FALLBACK") && stat(status, &st) == 0) {
+         show_ran(pfx, "ran_upscaling", "XeSS upscaling", st.st_mtime);
+         show_ran(pfx, "ran_framegen", "Frame generation", st.st_mtime);
+      }
       (*found)++;
    } else if (access(canary, F_OK) == 0) {
       say(M_OK, "%s\n    ACTIVE (anv_canary present)", appid);

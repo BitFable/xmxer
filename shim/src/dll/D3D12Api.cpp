@@ -171,6 +171,8 @@ void _INTC_D3D12_TransferHostRTAS(INTCExtensionContext* pExtensionContext, ID3D1
 }
 
 
+static bool CalledFromXeFG();
+
 HRESULT _INTC_D3D12_CreateComputePipelineState(INTCExtensionContext* ctx, const INTC_D3D12_COMPUTE_PIPELINE_STATE_DESC* d, REFIID riid, void** pp)
 {
     if (!d || !pp) return E_INVALIDARG;
@@ -228,6 +230,13 @@ HRESULT _INTC_D3D12_CreateComputePipelineState(INTCExtensionContext* ctx, const 
                                                   (uint32_t)h, (uint32_t)(h >> 32));
                     desc.CS.pShaderBytecode = placeholder.data(); desc.CS.BytecodeLength = placeholder.size();
                     TraceF("  kernel hash %016llx -> placeholder", h);
+                    // so the layer can report upscaling and frame generation apart ("xmxer logs")
+                    if (CalledFromXeFG())
+                    {
+                        char tag[MAX_PATH];
+                        snprintf(tag, sizeof(tag), "%s\\%016llx.fg", kDynDir, h);
+                        WriteFileOnce(tag, "fg", 2);
+                    }
                 }
                 else
                     TraceF("  WARNING: cannot write %s\\%016llx.spv: this kernel runs as a no-op", kDynDir, h);

@@ -428,6 +428,8 @@ struct xkernel {
    uint32_t sampler_heap_set, sampler_heap_binding, sampler_pc_off;
    char hash[17];
    int prof;                    /* its slot in prof.c, -1 if none */
+   bool fg;                     /* a frame generation kernel (the shim wrote <hash>.fg), else upscaling */
+   atomic_bool ran;             /* dispatched at least once */
 };
 
 /* the layer's command buffers of a command pool (the application synchronises the pool, so the list needs no lock) */
@@ -2057,6 +2059,9 @@ replace(struct xdevice *d, const VkComputePipelineCreateInfo *ci, const struct x
    struct xkernel *kr = calloc(1, sizeof(*kr));
    kr->dev = d;
    snprintf(kr->hash, sizeof(kr->hash), "%s", ph->hash);
+   char tag[1200];
+   snprintf(tag, sizeof(tag), "%s/%s.fg", d->dir, ph->hash);
+   kr->fg = access(tag, F_OK) == 0;
    kr->prof = d->prof ? xprof_kernel(ph->hash) : -1;
    const uint32_t nsurf = xmx_rd32(k.hdr + XMX_H_NSURF);
    kr->sampler = (xmx_rd32(k.hdr + XMX_H_BARRIERS) & 0x80000000u) != 0;
@@ -2615,6 +2620,9 @@ replace_heap(struct xdevice *d, const VkComputePipelineCreateInfo *ci, const str
    kr->nsurf = nsurf;
    kr->sampler = smp_slot != XMX_NO_GC;
    snprintf(kr->hash, sizeof(kr->hash), "%s", ph->hash);
+   char tag[1200];
+   snprintf(tag, sizeof(tag), "%s/%s.fg", d->dir, ph->hash);
+   kr->fg = access(tag, F_OK) == 0;
    kr->prof = d->prof ? xprof_kernel(ph->hash) : -1;
    xmap_put(&pipelines, HKEY(p), kr);
    atomic_fetch_add(&replaced_count, 1);
@@ -3589,6 +3597,27 @@ prepare_dispatch(struct xcmd *c)
    return true;
 }
 
+/* The proof that XeSS runs on XMX: the first dispatch of a replaced kernel leaves ran_upscaling or ran_framegen in
+ * the prefix's kernel folder for "xmxer logs". One relaxed load per dispatch once it has been noted. */
+static void
+note_ran(struct xdevice *d, struct xkernel *kr)
+{
+   if (atomic_load_explicit(&kr->ran, memory_order_relaxed) || atomic_exchange(&kr->ran, true))
+      return;
+   static atomic_bool said[2];
+   if (atomic_exchange(&said[kr->fg], true))
+      return;
+   const char *what = kr->fg ? "frame generation" : "upscaling";
+   fprintf(stderr, "[xess-xmx] XeSS %s is running on XMX\n", what);
+   char path[1200];
+   snprintf(path, sizeof(path), "%s/ran_%s", d->dir, kr->fg ? "framegen" : "upscaling");
+   FILE *f = fopen(path, "w");
+   if (f) {
+      fprintf(f, "XeSS %s ran on XMX (first kernel %s)\n", what, kr->hash);
+      fclose(f);
+   }
+}
+
 static VKAPI_ATTR void VKAPI_CALL
 x_CmdDispatch(VkCommandBuffer cb, uint32_t x, uint32_t y, uint32_t z)
 {
@@ -3598,6 +3627,8 @@ x_CmdDispatch(VkCommandBuffer cb, uint32_t x, uint32_t y, uint32_t z)
       xhl_dispatch(cb, "Dispatch", x, y, z);
    if (c && c->bound && !c->bound->heap && !prepare_dispatch(c))
       return;
+   if (c && c->bound)
+      note_ran(d, c->bound);
    const bool t = c && c->bound && prof_before(c);
    const bool dt = d->dp && c && dp_before(c, c->dcmp);
    d->CmdDispatch(cb, x, y, z);
@@ -3616,6 +3647,8 @@ x_CmdDispatchBase(VkCommandBuffer cb, uint32_t bx, uint32_t by, uint32_t bz, uin
       xhl_dispatch(cb, "DispatchBase", x, y, z);
    if (c && c->bound && !c->bound->heap && !prepare_dispatch(c))
       return;
+   if (c && c->bound)
+      note_ran(d, c->bound);
    const bool t = c && c->bound && prof_before(c);
    const bool dt = d->dp && c && dp_before(c, c->dcmp);
    d->CmdDispatchBase(cb, bx, by, bz, x, y, z);
@@ -3634,6 +3667,8 @@ x_CmdDispatchIndirect(VkCommandBuffer cb, VkBuffer b, VkDeviceSize off)
       xhl_dispatch(cb, "DispatchIndirect", 0, 0, 0);
    if (c && c->bound && !c->bound->heap && !prepare_dispatch(c))
       return;
+   if (c && c->bound)
+      note_ran(d, c->bound);
    const bool t = c && c->bound && prof_before(c);
    const bool dt = d->dp && c && dp_before(c, c->dcmp);
    d->CmdDispatchIndirect(cb, b, off);
