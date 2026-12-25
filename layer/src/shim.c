@@ -440,6 +440,36 @@ xmx_shim_atexit(void)
       xmx_shim_restore(pfx);
 }
 
+/* The xmxer command only knows where Steam keeps its prefixes. Every prefix we touch is noted in
+ * $XDG_STATE_HOME/xmxer/prefixes, so "logs" and "restore" also reach games from other launchers. */
+static void
+remember_prefix(const char *pfx)
+{
+   char dir[900], path[1000], line[4096];
+   const char *state = getenv("XDG_STATE_HOME"), *home = getenv("HOME");
+   if (state && state[0] == '/')
+      snprintf(dir, sizeof(dir), "%s/xmxer", state);
+   else if (home && home[0] == '/')
+      snprintf(dir, sizeof(dir), "%s/.local/state/xmxer", home);
+   else
+      return;
+   if (!mkdir_p(dir))
+      return;
+   snprintf(path, sizeof(path), "%s/prefixes", dir);
+   FILE *f = fopen(path, "a+");
+   if (!f)
+      return;
+   rewind(f);
+   bool known = false;
+   while (!known && fgets(line, sizeof(line), f)) {
+      line[strcspn(line, "\n")] = 0;
+      known = !strcmp(line, pfx);
+   }
+   if (!known)
+      fprintf(f, "%s\n", pfx);
+   fclose(f);
+}
+
 bool
 xmx_shim_apply(const char *wineprefix)
 {
@@ -475,6 +505,7 @@ xmx_shim_apply(const char *wineprefix)
          ok_any = true;
    }
    if (ok_any) {
+      remember_prefix(wineprefix);
       snprintf(g_registered_prefix, sizeof(g_registered_prefix), "%s", wineprefix);
       if (!g_atexit_registered) {
          atexit(xmx_shim_atexit);

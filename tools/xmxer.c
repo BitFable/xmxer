@@ -316,7 +316,7 @@ restore_prefix(const char *pfx)
 }
 
 static void
-for_each_steam_prefix(void (*fn)(const char *appid, const char *pfx, void *ctx), void *ctx)
+for_each_steam_prefix(void (*fn)(const char *label, const char *pfx, void *ctx), void *ctx)
 {
    const char *home = getenv("HOME");
    if (!home)
@@ -352,11 +352,76 @@ for_each_steam_prefix(void (*fn)(const char *appid, const char *pfx, void *ctx),
          char pfx[PATH_MAX + 300];
          snprintf(pfx, sizeof(pfx), "%s/%s/pfx", rp, e->d_name);
          struct stat st;
-         if (stat(pfx, &st) == 0 && S_ISDIR(st.st_mode))
-            fn(e->d_name, pfx, ctx);
+         if (stat(pfx, &st) == 0 && S_ISDIR(st.st_mode)) {
+            char label[300];
+            snprintf(label, sizeof(label), "Steam AppID %s", e->d_name);
+            fn(label, pfx, ctx);
+         }
       }
       closedir(d);
    }
+}
+
+static void
+prefix_list_path(char *buf, size_t len)
+{
+   const char *state = getenv("XDG_STATE_HOME"), *home = getenv("HOME");
+   if (state && state[0] == '/')
+      snprintf(buf, len, "%s/xmxer/prefixes", state);
+   else
+      snprintf(buf, len, "%s/.local/state/xmxer/prefixes", home ? home : "/tmp");
+}
+
+struct visit {
+   void (*fn)(const char *label, const char *pfx, void *ctx);
+   void *ctx;
+   char **seen;
+   size_t n;
+};
+
+/* calls v->fn once per prefix, however many names lead to it */
+static void
+visit_once(const char *label, const char *pfx, void *ctx)
+{
+   struct visit *v = ctx;
+   char *real = realpath(pfx, NULL);
+   if (!real)
+      return;
+   for (size_t i = 0; i < v->n; i++)
+      if (!strcmp(v->seen[i], real)) {
+         free(real);
+         return;
+      }
+   char **grown = realloc(v->seen, (v->n + 1) * sizeof(*grown));
+   if (grown) {
+      v->seen = grown;
+      v->seen[v->n++] = real;
+   }
+   v->fn(label, pfx, v->ctx);
+   if (!grown)
+      free(real);
+}
+
+/* Steam's prefixes, then the others the layer has noted (Faugus, Heroic, Lutris and so on) */
+static void
+for_each_prefix(void (*fn)(const char *label, const char *pfx, void *ctx), void *ctx)
+{
+   struct visit v = { fn, ctx, NULL, 0 };
+   for_each_steam_prefix(visit_once, &v);
+   char path[1024], line[PATH_MAX];
+   prefix_list_path(path, sizeof(path));
+   FILE *f = fopen(path, "r");
+   if (f) {
+      while (fgets(line, sizeof(line), f)) {
+         line[strcspn(line, "\n")] = 0;
+         if (line[0])
+            visit_once(line, line, &v);
+      }
+      fclose(f);
+   }
+   for (size_t i = 0; i < v.n; i++)
+      free(v.seen[i]);
+   free(v.seen);
 }
 
 static void
@@ -365,7 +430,7 @@ cb_restore(const char *appid, const char *pfx, void *ctx)
    int *count = (int *)ctx;
    int r = restore_prefix(pfx);
    if (r > 0) {
-      say(M_OK, "restored %d DLL(s) in AppID %s", r, appid);
+      say(M_OK, "restored %d DLL(s) in %s", r, appid);
       *count += r;
    }
 }
@@ -388,10 +453,10 @@ cb_logs(const char *appid, const char *pfx, void *ctx)
       size_t l = strlen(line);
       while (l && (line[l - 1] == '\n' || line[l - 1] == '\r'))
          line[--l] = 0;
-      say(strstr(line, "FALLBACK") ? M_WARN : M_OK, "AppID %-10s %s", appid, line);
+      say(strstr(line, "FALLBACK") ? M_WARN : M_OK, "%s\n    %s", appid, line);
       (*found)++;
    } else if (access(canary, F_OK) == 0) {
-      say(M_OK, "AppID %-10s ACTIVE (anv_canary present)", appid);
+      say(M_OK, "%s\n    ACTIVE (anv_canary present)", appid);
       (*found)++;
    }
 }
@@ -658,9 +723,9 @@ cmd_restore(void)
 {
    section("Restore .stock DLLs");
    int count = 0;
-   for_each_steam_prefix(cb_restore, &count);
+   for_each_prefix(cb_restore, &count);
    if (count == 0)
-      say(M_INFO, "No .stock backups found in Steam prefixes.");
+      say(M_INFO, "Nothing to restore.");
    return 0;
 }
 
@@ -673,6 +738,9 @@ cmd_uninstall(void)
    snprintf(manifest, sizeof(manifest), "%s/vulkan/implicit_layer.d/VkLayer_xess_xmx.json", data);
 
    cmd_restore();
+   char list[1024];
+   prefix_list_path(list, sizeof(list));
+   unlink(list);
    if (unlink(manifest) == 0)
       say(M_OK, "removed %s", manifest);
    if (access(dest, F_OK) == 0) {
@@ -789,11 +857,11 @@ cmd_logs(void)
    xdg_cache_home(cache, sizeof(cache));
    snprintf(logp, sizeof(logp), "%s/xess-xmx/compile.log", cache);
 
-   section("Prefix status");
+   section("Games");
    int found = 0;
-   for_each_steam_prefix(cb_logs, &found);
+   for_each_prefix(cb_logs, &found);
    if (!found)
-      say(M_INFO, "Nothing recorded in Steam prefixes yet.");
+      say(M_INFO, "Nothing recorded yet. Run a game with XMX=true first.");
 
    section("Compile log");
    printf("  %s%s%s\n", DIM, logp, RESET);
