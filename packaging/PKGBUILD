@@ -7,7 +7,7 @@ arch=('x86_64')
 options=('!debug')
 url="https://github.com/BitFable/xmxer"
 license=('custom:UPL')
-depends=('glibc' 'vulkan-icd-loader')
+depends=('glibc' 'intel-compute-runtime' 'vulkan-icd-loader')
 makedepends=('binutils' 'cmake' 'curl' 'gcc' 'glslang' 'mingw-w64-gcc' 'ninja' 'python' 'tar' 'vulkan-headers')
 optdepends=('vulkan-intel: Intel ANV Vulkan driver')
 source=()
@@ -32,9 +32,6 @@ build() {
       -o controllib/ControlLib.dll controllib/ControlLib.c \
       -ldxgi -ldxguid
 
-  if [ ! -d "$srcdir/xess-xmx-igc/igc" ]; then
-    bash "$root/tools/get-igc.sh" "$srcdir/xess-xmx-igc"
-  fi
 }
 
 package() {
@@ -43,10 +40,6 @@ package() {
   install -Dm755 "$root/layer/out/libVkLayer_xess_xmx.so" "$pkgdir/usr/lib/libVkLayer_xess_xmx.so"
   install -Dm644 "$root/shim/build-mingw/igdext64.dll" "$pkgdir/usr/share/xess-xmx/igdext64.dll"
   install -Dm644 "$root/controllib/ControlLib.dll" "$pkgdir/usr/share/xess-xmx/ControlLib.dll"
-  install -Dm755 "$root/tools/cm-compile.sh" "$pkgdir/usr/share/xess-xmx/tools/cm-compile.sh"
-  install -Dm755 "$root/tools/get-igc.sh" "$pkgdir/usr/share/xess-xmx/tools/get-igc.sh"
-  install -d "$pkgdir/usr/share/xess-xmx/igc"
-  cp -a "$srcdir/xess-xmx-igc/igc/." "$pkgdir/usr/share/xess-xmx/igc/"
   install -Dm644 "$root/LICENSE.md" "$pkgdir/usr/share/licenses/$pkgname/LICENSE.md"
 
   install -d "$pkgdir/usr/share/vulkan/implicit_layer.d"

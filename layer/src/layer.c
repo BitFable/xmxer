@@ -5687,15 +5687,12 @@ x_CreateDevice(VkPhysicalDevice phys, const VkDeviceCreateInfo *ci_in, const VkA
     * before the game's XeSS asks the shim (the extension context is made on this device, so after it); a marker
     * that also lists a kernel of the classic heap stays. Only for vkd3d-proton's devices on a GPU the layer serves:
     * a launcher's device says nothing about the game's. */
-   if (xmx_engine_is_vkd3d(in->engine) && d->gen && d->dir[0] && !has_ext(ci_in, "VK_EXT_descriptor_heap")) {
-      const int n = xmx_failed_heap_aside(d->dir);
-      if (n > 0)
-         xlog(XMX_FAILED_FILE " set aside as " XMX_FAILED_HEAP_FILE ": its %d kernel(s) failed in vkd3d-proton's "
-              "VK_EXT_descriptor_heap mode (XESS_HEAP=1), and this device runs on the classic heap", n);
-      else if (n < 0)
-         xlog(XMX_FAILED_FILE " lists only kernels that failed in vkd3d-proton's VK_EXT_descriptor_heap mode, but "
-              "cannot be set aside (%s): XeSS stays on DP4a until it is deleted", strerror(-n));
-   }
+   /* Ephemeral markers in the kernel folder (compile_failed.txt, ran_*,
+    * canaries, status.txt) are cleared at startup and recreated on use so a
+    * stale failure marker from an earlier run or older compiler cannot pin
+    * XeSS to DP4a. Reusable *.spv, *.opt, and *.fg files are preserved. */
+   if (xmx_engine_is_vkd3d(in->engine) && d->gen && d->dir[0])
+      xmx_clear_run_markers(d->dir);
    return VK_SUCCESS;
 }
 

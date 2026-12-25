@@ -1,6 +1,6 @@
 #!/bin/bash
 # install.sh - Install or uninstall xmxer Vulkan layer and DLLs for the current user.
-# Fetches pinned IGC 2.10.10 + ocloc (~95 MB) online via tools/get-igc.sh unless --no-fetch is passed.
+# Uses the system ocloc (intel-compute-runtime / intel-graphics-compiler).
 set -eu
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -93,12 +93,6 @@ for dll in igdext64.dll ControlLib.dll; do
    fi
 done
 
-for s in cm-compile.sh get-igc.sh; do
-   if [ -f "$HERE/tools/$s" ]; then
-      install -m755 "$HERE/tools/$s" "$DEST/tools/$s"
-      echo "  [ok] tools/$s"
-   fi
-done
 
 cat > "$MANIFEST" << JSON
 {
@@ -121,11 +115,6 @@ cat > "$MANIFEST" << JSON
 JSON
 echo "  [ok] $MANIFEST"
 
-if [ "${1:-}" != "--no-fetch" ] && [ ! -d "$DEST/igc" ] && [ -x "$DEST/tools/get-igc.sh" ]; then
-   echo
-   echo "Fetching pinned IGC 2.10.10 + ocloc (~95 MB)..."
-   bash "$DEST/tools/get-igc.sh" "$DEST"
-fi
 
 echo
 echo "Done! Steam launch options:"

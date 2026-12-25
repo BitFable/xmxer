@@ -42,6 +42,12 @@ bool xmx_kernel_get(const struct xmx_dev_info *dev, const char *sdir, int id, co
 #define XMX_FAILED_FILE "compile_failed.txt"
 #define XMX_FAILED_HEAP_FILE "compile_failed_heap.txt"
 
+/* Remove ephemeral per-run marker files from sdir (compile_failed.txt,
+ * compile_failed_heap.txt, ran_upscaling, ran_framegen, anv_canary,
+ * layer_canary, status.txt) so they are recreated fresh on every run.
+ * Reusable kernel captures (*.spv, *.opt, *.fg) are left untouched. */
+void xmx_clear_run_markers(const char *sdir);
+
 /* appends "<id> <hash>[ <word>]" to the marker (word: NULL, "layer" or "heap") */
 void xmx_failed_mark(const char *sdir, int id, const char *hash, const char *word);
 

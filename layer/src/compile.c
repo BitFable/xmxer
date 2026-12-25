@@ -4,7 +4,9 @@
 #define _GNU_SOURCE
 #include "compile.h"
 #include "cmk.h"
+#include "paths.h"
 #include "shim.h"
+#include "spv_fix.h"
 
 #include <dirent.h>
 #include <dlfcn.h>
@@ -79,18 +81,6 @@ xmx_mkdirs(const char *path)
 /* <XDG_CACHE_HOME or ~/.cache>/xess-xmx, as the patched driver's anv_cm_cache_base: a relative path counts as unset.
  * False if neither is an absolute path: then there is no kernel cache and no compile log (not a shared folder such as
  * /tmp/.cache, where another user could have put kernels or a link in place of the log). */
-static bool
-cache_base(char *buf, size_t len)
-{
-   const char *xdg = getenv("XDG_CACHE_HOME"), *home = getenv("HOME");
-   if (xdg && xdg[0] == '/')
-      snprintf(buf, len, "%s/xess-xmx", xdg);
-   else if (home && home[0] == '/')
-      snprintf(buf, len, "%s/.cache/xess-xmx", home);
-   else
-      return false;
-   return true;
-}
 
 void
 xmx_compile_log(const char *fmt, ...)
@@ -99,7 +89,7 @@ xmx_compile_log(const char *fmt, ...)
    const char *log = getenv("CM_LOG");
    if (log && log[0])
       snprintf(path, sizeof(path), "%s", log);
-   else if (cache_base(base, sizeof(base)))
+   else if (xmx_cache_base(base, sizeof(base)))
       snprintf(path, sizeof(path), "%s/compile.log", base);
    else
       return;
@@ -117,51 +107,104 @@ xmx_compile_log(const char *fmt, ...)
    pthread_mutex_unlock(&lm);
 }
 
-/* the compile script: XMX_LAYER_HELPER, else ANV_CM_HELPER, else <package>/tools/cm-compile.sh next to
- * ANV_CM_KERNEL_DIR (the package's environment file sets both of the latter) */
-static bool
-helper_path(char *buf, size_t len)
+/* Read PCI stepping from sysfs (or CM_REVISION override) for ocloc -revision_id.
+ * Without the real stepping, ocloc assumes A0 and inserts extra workarounds
+ * (such as per-thread L1 evict/invalidate) that slow XeSS kernels down. */
+static int
+read_pci_revision(uint16_t pci_id)
 {
-   const char *h = getenv("XMX_LAYER_HELPER");
-   if (!h || !h[0])
-      h = getenv("ANV_CM_HELPER");
-   if (h && h[0]) {
-      snprintf(buf, len, "%s", h);
-      return true;
+   const char *env = getenv("CM_REVISION");
+   if (env && env[0]) {
+      char *end = NULL;
+      long v = strtol(env, &end, 0);
+      return (end && end != env && v >= 0) ? (int)v : -1;
    }
-   const char *kd = getenv("ANV_CM_KERNEL_DIR");
-   if (kd && kd[0]) {
-      snprintf(buf, len, "%s/../tools/cm-compile.sh", kd);
-      if (access(buf, R_OK) == 0)
-         return true;
+   if (!pci_id)
+      return -1;
+   DIR *d = opendir("/sys/class/drm");
+   if (!d)
+      return -1;
+   struct dirent *e;
+   int rev = -1;
+   while ((e = readdir(d))) {
+      if (strncmp(e->d_name, "renderD", 7) != 0)
+         continue;
+      char p[320], b[32];
+      snprintf(p, sizeof(p), "/sys/class/drm/%s/device/vendor", e->d_name);
+      FILE *f = fopen(p, "r");
+      if (!f || !fgets(b, sizeof(b), f) || strtol(b, NULL, 16) != 0x8086) {
+         if (f) fclose(f);
+         continue;
+      }
+      fclose(f);
+      snprintf(p, sizeof(p), "/sys/class/drm/%s/device/device", e->d_name);
+      f = fopen(p, "r");
+      if (!f || !fgets(b, sizeof(b), f) || (uint16_t)strtol(b, NULL, 16) != pci_id) {
+         if (f) fclose(f);
+         continue;
+      }
+      fclose(f);
+      snprintf(p, sizeof(p), "/sys/class/drm/%s/device/revision", e->d_name);
+      f = fopen(p, "r");
+      if (f && fgets(b, sizeof(b), f)) {
+         char *end = NULL;
+         long v = strtol(b, &end, 0);
+         if (end && end != b && v >= 0)
+            rev = (int)v;
+      }
+      if (f) fclose(f);
+      break;
    }
-   char self[512];
-   if (xmx_self_dir(self, sizeof(self))) {
-      if (xmx_package_file("tools/cm-compile.sh", true, buf, len))
-         return true;
-      static const char *const rels[] = {
-         "tools/cm-compile.sh",
-         "../tools/cm-compile.sh",
-         "cm-compile.sh",
-      };
-      for (size_t i = 0; i < sizeof(rels) / sizeof(rels[0]); i++) {
-         snprintf(buf, len, "%s/%s", self, rels[i]);
-         if (access(buf, R_OK) == 0)
-            return true;
+   closedir(d);
+   return rev;
+}
+
+/* Filter XeSS .opt flags (-doubleGRF and -ze-*). Drops 256-GRF flags when
+ * dev->max_grf == 128 so Xe2/Xe3 kernels compile for 128 GRF. */
+static void
+filter_opt_flags(const char *opt_path, unsigned max_grf, char *out, size_t out_len)
+{
+   out[0] = 0;
+   size_t sz = 0;
+   uint8_t *raw = read_file(opt_path, &sz);
+   if (!raw)
+      return;
+   /* Strip any embedded NUL bytes written by the shim. */
+   for (size_t i = 0; i < sz; i++)
+      if (raw[i] == 0)
+         raw[i] = ' ';
+   size_t pos = 0, used = 0;
+   while (pos < sz) {
+      while (pos < sz && (raw[pos] == ' ' || raw[pos] == '\t' || raw[pos] == '\n' || raw[pos] == '\r'))
+         pos++;
+      size_t st = pos;
+      while (pos < sz && raw[pos] != ' ' && raw[pos] != '\t' && raw[pos] != '\n' && raw[pos] != '\r')
+         pos++;
+      size_t tlen = pos - st;
+      if (tlen == 0)
+         continue;
+      const char *tok = (const char *)raw + st;
+      int is_double = (tlen >= 10 && strncmp(tok, "-doubleGRF", 10) == 0);
+      int is_ze = (tlen >= 4 && strncmp(tok, "-ze-", 4) == 0);
+      if (!is_double && !is_ze)
+         continue;
+      if (max_grf == 128) {
+         if (is_double)
+            continue;
+         if (tlen >= 28 && strncmp(tok, "-ze-opt-large-register-file", 27) == 0)
+            continue;
+         if (tlen >= 27 && strncmp(tok, "-ze-exp-register-file-size", 26) == 0 &&
+             !(tlen == 30 && strncmp(tok, "-ze-exp-register-file-size=128", 30) == 0))
+            continue;
+      }
+      if (used + tlen + 2 < out_len) {
+         memcpy(out + used, tok, tlen);
+         used += tlen;
+         out[used++] = ' ';
+         out[used] = 0;
       }
    }
-   const char *xdg = getenv("XDG_DATA_HOME");
-   const char *home = getenv("HOME");
-   if (xdg && xdg[0] == '/') {
-      snprintf(buf, len, "%s/xess-xmx/tools/cm-compile.sh", xdg);
-      if (access(buf, R_OK) == 0)
-         return true;
-   } else if (home && home[0]) {
-      snprintf(buf, len, "%s/.local/share/xess-xmx/tools/cm-compile.sh", home);
-      if (access(buf, R_OK) == 0)
-         return true;
-   }
-   return xmx_package_file("tools/cm-compile.sh", false, buf, len);
+   free(raw);
 }
 
 uint32_t
@@ -189,31 +232,20 @@ xmx_toolchain_gen_for(const char *helper_script)
 {
    uint32_t h = 2166136261u;
 #define MIX(byte) (h = (h ^ (uint8_t)(byte)) * 16777619u)
-   char helper[600], dir[700];
-   if (helper_script) {
-      snprintf(helper, sizeof(helper), "%s", helper_script);
-      char *slash = strrchr(helper, '/');
-      if (slash)
-         *slash = 0;
-      const char *sub[] = { "/../igc/neo/bin", "/../igc/igc/local/lib" };
-      for (unsigned i = 0; i < 2; i++) {
-         snprintf(dir, sizeof(dir), "%s%s", helper, sub[i]);
-         DIR *d = opendir(dir);
-         if (!d)
-            continue;
-         struct dirent *e;
-         while ((e = readdir(d))) {
-            if (strncmp(e->d_name, "ocloc", 5) != 0 && strncmp(e->d_name, "libigc.so.", 10) != 0)
-               continue;
-            for (const char *c = e->d_name; *c; c++)
-               MIX(*c);
-         }
-         closedir(d);
+   /* Mix system ocloc metadata via the single path discovery helper so
+    * upgrading intel-compute-runtime automatically invalidates cached kernels. */
+   char ocloc_path[512];
+   struct stat ost;
+   if (xmx_find_ocloc(ocloc_path, sizeof(ocloc_path)) && stat(ocloc_path, &ost) == 0) {
+      uint64_t sz = (uint64_t)ost.st_size, mt = (uint64_t)ost.st_mtime;
+      for (unsigned k = 0; k < 8; k++) {
+         MIX((sz >> (k * 8)) & 0xffu);
+         MIX((mt >> (k * 8)) & 0xffu);
       }
-      /* the script's code: a change of its comments keeps the cached kernels (xmx_script_hash) */
-      snprintf(dir, sizeof(dir), "%s/cm-compile.sh", helper);
+   }
+   if (helper_script && helper_script[0]) {
       size_t size;
-      uint8_t *data = read_file(dir, &size);
+      uint8_t *data = read_file(helper_script, &size);
       if (data) {
          h = xmx_script_hash(h, data, size);
          free(data);
@@ -234,7 +266,7 @@ static void
 gen_init(void)
 {
    char helper[600];
-   gen_value = xmx_toolchain_gen_for(helper_path(helper, sizeof(helper)) ? helper : NULL);
+   gen_value = xmx_toolchain_gen_for(xmx_find_helper(helper, sizeof(helper)) ? helper : NULL);
 }
 
 uint32_t
@@ -248,7 +280,7 @@ bool
 xmx_cache_path(const struct xmx_dev_info *dev, const char *hash, char *dir, size_t dirlen, char *path, size_t pathlen)
 {
    char base[500];
-   if (!cache_base(base, sizeof(base))) {
+   if (!xmx_cache_base(base, sizeof(base))) {
       static atomic_bool said;
       if (!atomic_exchange(&said, true))
          fprintf(stderr, "xess-xmx layer: neither XDG_CACHE_HOME nor HOME is an absolute path: no kernel cache, "
@@ -367,8 +399,10 @@ compile_one(const struct xmx_dev_info *dev, const char *sdir, const char *name, 
    if (access(spv, R_OK) || access(opt, R_OK))
       return false;
    char helper[600];
-   if (!helper_path(helper, sizeof(helper))) {
-      xmx_compile_log("cm-compile FAILED (layer): %s: no compile script (set ANV_CM_HELPER or ANV_CM_KERNEL_DIR)\n", spv);
+   bool use_helper = xmx_find_helper(helper, sizeof(helper));
+   char ocloc[512];
+   if (!use_helper && !xmx_find_ocloc(ocloc, sizeof(ocloc))) {
+      xmx_compile_log("cm-compile FAILED (layer): %s: %s\n", spv, ocloc);
       return false;
    }
    xmx_mkdirs(cdir);
@@ -387,47 +421,99 @@ compile_one(const struct xmx_dev_info *dev, const char *sdir, const char *name, 
    unsigned nenv = 0;
    while (environ[nenv])
       nenv++;
-   char igc_env[640] = "";
-   if (!getenv("XMX_IGC_DIR")) {
-      char self[512], cand[600];
-      if (xmx_self_dir(self, sizeof(self))) {
-         static const char *const igc_rels[] = { "igc", "../igc" };
-         for (size_t i = 0; i < sizeof(igc_rels) / sizeof(igc_rels[0]); i++) {
-            snprintf(cand, sizeof(cand), "%s/%s", self, igc_rels[i]);
-            struct stat ist;
-            if (stat(cand, &ist) == 0 && S_ISDIR(ist.st_mode)) {
-               snprintf(igc_env, sizeof(igc_env), "XMX_IGC_DIR=%s", cand);
-               break;
-            }
-         }
-      }
-   }
-   char **envp = calloc(nenv + 9, sizeof(char *));
+   /* Rewrite OpConvertPtrToU on TargetExtTy surface handles before invoking
+    * ocloc (see spv_fix.c for the LLVM 16+ IGC rationale). */
+   char patched_spv[640];
+   snprintf(patched_spv, sizeof(patched_spv), "%s/patched.spv", outdir);
+   char *spv_in = (xmx_spv_rewrite_file(spv, patched_spv) > 0) ? patched_spv : spv;
+
+   char **envp = calloc(nenv + 10, sizeof(char *));
    if (!envp) {
       rm_dir(outdir);
       return false;
    }
+   char host_ld[1024] = "";
+   const char *orig_ld = getenv("LD_LIBRARY_PATH");
+   bool is_host_ocloc = !use_helper && strncmp(ocloc, "/run/host/", 10) == 0;
+   if (is_host_ocloc)
+      snprintf(host_ld, sizeof(host_ld), "LD_LIBRARY_PATH=/run/host/usr/lib:/run/host/usr/lib64%s%s",
+               (orig_ld && orig_ld[0]) ? ":" : "", (orig_ld && orig_ld[0]) ? orig_ld : "");
    unsigned ne = 0;
-   for (unsigned e = 0; e < nenv; e++)
+   for (unsigned e = 0; e < nenv; e++) {
+      if (is_host_ocloc && strncmp(environ[e], "LD_LIBRARY_PATH=", 16) == 0)
+         continue;
       if (strncmp(environ[e], "CM_PCI_ID=", 10) && strncmp(environ[e], "CM_GRF_BYTES=", 13) &&
           strncmp(environ[e], "CM_OUT_DIR=", 11) && strncmp(environ[e], "CM_NO_LOAD_PAYLOAD=", 19) &&
           strncmp(environ[e], "CM_MAX_GRF=", 11) && strncmp(environ[e], "CM_BINDLESS=", 12))
          envp[ne++] = environ[e];
+   }
+   if (is_host_ocloc)
+      envp[ne++] = host_ld;
    envp[ne++] = pci;
    envp[ne++] = grf;
    envp[ne++] = out;
    envp[ne++] = (char *)"CM_NO_LOAD_PAYLOAD=1";
    if (dev->max_grf)
-      envp[ne++] = maxgrf;   /* Xe2, Xe3: the script drops the kernel's 256-GRF options */
+      envp[ne++] = maxgrf;
    if (dev->bindless)
-      envp[ne++] = (char *)"CM_BINDLESS=1";   /* heap mode: surfaces as bindless handles in the cross-thread data */
-   if (igc_env[0])
-      envp[ne++] = igc_env;
-   char *argv[] = { (char *)"/bin/sh", helper, spv, opt, ignored, NULL };
+      envp[ne++] = (char *)"CM_BINDLESS=1";
+
+   char dev_str[32], rev_str[24], flags[512], opts_arg[640], intl_arg[256], olog[640], infop_w[640];
+   char *helper_argv[] = { (char *)"/bin/sh", helper, spv_in, opt, ignored, NULL };
+   char *ocloc_argv[20];
+   const char *exec_path = "/bin/sh";
+   char **exec_argv = helper_argv;
+   if (!use_helper) {
+      const char *cmdev = getenv("CM_DEVICE");
+      if (cmdev && cmdev[0])
+         snprintf(dev_str, sizeof(dev_str), "%s", cmdev);
+      else if (dev->pci_id == 0 || (dev->pci_id >= 0xb080 && dev->pci_id <= 0xb0ff) ||
+               (dev->pci_id >= 0xfd80 && dev->pci_id <= 0xfd8f))
+         snprintf(dev_str, sizeof(dev_str), "ptl");
+      else
+         snprintf(dev_str, sizeof(dev_str), "0x%04x", dev->pci_id);
+      int rev = (!cmdev || !cmdev[0]) ? read_pci_revision(dev->pci_id) : -1;
+      filter_opt_flags(opt, dev->max_grf, flags, sizeof(flags));
+      snprintf(opts_arg, sizeof(opts_arg), "-vc-codegen %s", flags);
+      snprintf(intl_arg, sizeof(intl_arg), "%s-llvm-options -finalizer-opts=-noLoadPayload",
+               dev->bindless ? "-ze-opt-use-bindless-buffers -ze-opt-use-bindless-images " : "");
+      snprintf(infop_w, sizeof(infop_w), "%s/info", outdir);
+      FILE *inf = fopen(infop_w, "w");
+      if (inf) {
+         if (rev >= 0)
+            fprintf(inf, "%s rev %d\n", dev_str, rev);
+         else
+            fprintf(inf, "%s\n", dev_str);
+         fprintf(inf, "%s-noLoadPayload %s\n", flags, dev->bindless ? "-bindless " : "");
+         fclose(inf);
+      }
+      int na = 0;
+      ocloc_argv[na++] = ocloc;
+      ocloc_argv[na++] = (char *)"compile";
+      ocloc_argv[na++] = (char *)"-spirv_input";
+      ocloc_argv[na++] = (char *)"-file";
+      ocloc_argv[na++] = spv_in;
+      ocloc_argv[na++] = (char *)"-device";
+      ocloc_argv[na++] = dev_str;
+      if (rev >= 0) {
+         snprintf(rev_str, sizeof(rev_str), "%d", rev);
+         ocloc_argv[na++] = (char *)"-revision_id";
+         ocloc_argv[na++] = rev_str;
+      }
+      ocloc_argv[na++] = (char *)"-out_dir";
+      ocloc_argv[na++] = outdir;
+      ocloc_argv[na++] = (char *)"-output";
+      ocloc_argv[na++] = (char *)"k";
+      ocloc_argv[na++] = (char *)"-options";
+      ocloc_argv[na++] = opts_arg;
+      ocloc_argv[na++] = (char *)"-internal_options";
+      ocloc_argv[na++] = intl_arg;
+      ocloc_argv[na] = NULL;
+      exec_path = ocloc;
+      exec_argv = ocloc_argv;
+   }
    struct timespec t0, t1;
    clock_gettime(CLOCK_MONOTONIC, &t0);
-   /* as in the driver: the helper leads its own process group (so one past its deadline is killed together with its
-    * ocloc), no signal blocked, SIGCHLD/SIGPIPE at their defaults, stdin /dev/null */
    posix_spawnattr_t attr;
    posix_spawn_file_actions_t fa;
    sigset_t none, dfl;
@@ -442,8 +528,13 @@ compile_one(const struct xmx_dev_info *dev, const char *sdir, const char *name, 
    posix_spawnattr_setsigdefault(&attr, &dfl);
    posix_spawn_file_actions_init(&fa);
    posix_spawn_file_actions_addopen(&fa, STDIN_FILENO, "/dev/null", O_RDONLY, 0);
+   if (!use_helper) {
+      snprintf(olog, sizeof(olog), "%s/ocloc.log", outdir);
+      posix_spawn_file_actions_addopen(&fa, STDOUT_FILENO, olog, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+      posix_spawn_file_actions_adddup2(&fa, STDOUT_FILENO, STDERR_FILENO);
+   }
    pid_t pid;
-   int rc = posix_spawn(&pid, "/bin/sh", &fa, &attr, argv, envp);
+   int rc = posix_spawn(&pid, exec_path, &fa, &attr, exec_argv, envp);
    posix_spawn_file_actions_destroy(&fa);
    posix_spawnattr_destroy(&attr);
    free(envp);
@@ -956,4 +1047,25 @@ xmx_failed_heap_back(const char *sdir)
    const unsigned n = failed_back(mark, aside);
    pthread_mutex_unlock(&failed_mtx);
    return n;
+}
+
+void
+xmx_clear_run_markers(const char *sdir)
+{
+   static const char *const markers[] = {
+      XMX_FAILED_FILE,
+      XMX_FAILED_HEAP_FILE,
+      "ran_upscaling",
+      "ran_framegen",
+      "anv_canary",
+      "layer_canary",
+      "status.txt",
+   };
+   if (!sdir || !sdir[0])
+      return;
+   for (size_t i = 0; i < sizeof(markers) / sizeof(markers[0]); i++) {
+      char path[700];
+      snprintf(path, sizeof(path), "%s/%s", sdir, markers[i]);
+      unlink(path);
+   }
 }

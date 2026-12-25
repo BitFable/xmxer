@@ -5,7 +5,7 @@ CFLAGS ?= -std=c11 -O2 -Wall -Wextra -Werror -Wno-format-truncation
 
 all: ctl layer
 
-ctl: tools/cm-compile.sh tools/get-igc.sh tools/embed_scripts.py tools/xmxer.c layer/gpu-ids.txt layer/src/layouts.h
+ctl: tools/embed_scripts.py tools/xmxer.c layer/gpu-ids.txt layer/src/layouts.h
 	python3 tools/embed_scripts.py
 	mkdir -p out
 	$(CC) $(CFLAGS) -DXMXER_VERSION="\"$$(sh tools/version.sh)\"" $(if $(VULKAN_HEADERS),-I$(VULKAN_HEADERS)/include) -o out/xmxer tools/xmxer.c -ldl
@@ -33,9 +33,8 @@ controllib:
 
 # everything install.sh needs, in one folder
 dist: all shim controllib
-	mkdir -p out/dist/tools
+	mkdir -p out/dist
 	cp install.sh out/xmxer layer/out/libVkLayer_xess_xmx.so shim/build-mingw/igdext64.dll controllib/ControlLib.dll out/dist/
-	cp tools/cm-compile.sh tools/get-igc.sh out/dist/tools/
 
 # for the current user, no root needed
 install: dist
