@@ -5,10 +5,10 @@ CFLAGS ?= -std=c11 -O2 -Wall -Wextra -Werror -Wno-format-truncation
 
 all: ctl layer
 
-ctl: tools/cm-compile.sh tools/get-igc.sh tools/embed_scripts.py tools/xmxer.c
+ctl: tools/cm-compile.sh tools/get-igc.sh tools/embed_scripts.py tools/xmxer.c layer/gpu-ids.txt layer/src/layouts.h
 	python3 tools/embed_scripts.py
 	mkdir -p out
-	$(CC) $(CFLAGS) -DXMXER_VERSION="\"$$(sh tools/version.sh)\"" -o out/xmxer tools/xmxer.c
+	$(CC) $(CFLAGS) -DXMXER_VERSION="\"$$(sh tools/version.sh)\"" $(if $(VULKAN_HEADERS),-I$(VULKAN_HEADERS)/include) -o out/xmxer tools/xmxer.c -ldl
 
 check-layer-deps:
 	@command -v glslangValidator >/dev/null 2>&1 || { \

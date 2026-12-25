@@ -3,6 +3,7 @@
 #define _GNU_SOURCE
 
 #include <dirent.h>
+#include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -15,6 +16,11 @@
 #include <unistd.h>
 #include <stdarg.h>
 #include "embedded_scripts.h"
+
+/* the layer's own list of Mesa versions, so that doctor cannot disagree with it */
+#include "../layer/src/layouts.h"
+#define VK_NO_PROTOTYPES
+#include <vulkan/vulkan.h>
 
 #ifndef XMXER_VERSION
 #define XMXER_VERSION "unknown"
@@ -784,16 +790,38 @@ cmd_uninstall(void)
    return 0;
 }
 
-static void
-detect_intel_gpus(void)
+/* "xe2", "xe3" or NULL, from layer/gpu-ids.txt ("<generation> <PCI id>" lines) */
+static const char *
+gpu_generation(unsigned id)
+{
+   const char *p = (const char *)g_embed_gpu_ids, *end = p + g_embed_gpu_ids_len;
+   while (p < end) {
+      const char *nl = memchr(p, '\n', (size_t)(end - p));
+      size_t len = nl ? (size_t)(nl - p) : (size_t)(end - p);
+      unsigned listed;
+      char line[64];
+      if (len < sizeof(line)) {
+         memcpy(line, p, len);
+         line[len] = 0;
+         if (!strncmp(line, "xe", 2) && sscanf(line + 3, "%x", &listed) == 1 && listed == id)
+            return line[2] == '2' ? "Xe2" : "Xe3";
+      }
+      p += len + 1;
+   }
+   return NULL;
+}
+
+/* prints a line per Intel GPU; returns how many of them the layer supports */
+static int
+check_gpu(void)
 {
    DIR *d = opendir("/sys/class/drm");
    if (!d) {
-      say(M_WARN, "GPU detection: /sys/class/drm unavailable");
-      return;
+      say(M_WARN, "GPU: /sys/class/drm unavailable");
+      return 0;
    }
    struct dirent *e;
-   int found = 0;
+   int intel = 0, supported = 0;
    while ((e = readdir(d))) {
       if (strncmp(e->d_name, "renderD", 7) != 0)
          continue;
@@ -807,14 +835,72 @@ detect_intel_gpus(void)
          dev[strcspn(dev, "\r\n")] = 0;
       if (fv) fclose(fv);
       if (fd) fclose(fd);
-      if (!strcasecmp(ven, "0x8086")) {
-         say(M_OK, "Intel GPU   %s, PCI ID %s", e->d_name, dev);
-         found = 1;
+      if (strcasecmp(ven, "0x8086"))
+         continue;
+      intel++;
+      const char *gen = gpu_generation((unsigned)strtoul(dev, NULL, 16));
+      if (gen) {
+         say(M_OK, "GPU        Intel %s, %s", dev, gen);
+         supported++;
+      } else {
+         say(M_WARN, "GPU        Intel %s is not Xe2 or Xe3, XeSS stays on DP4a on it", dev);
       }
    }
    closedir(d);
+   if (!intel)
+      say(M_BAD, "GPU        no Intel GPU found");
+   return supported;
+}
+
+/* prints the Mesa version the Intel GPU runs on; returns 1 if the layer supports it */
+static int
+check_mesa(void)
+{
+   /* the layer is not wanted in this process */
+   setenv("XMX_DISABLE", "1", 1);
+   void *lib = dlopen("libvulkan.so.1", RTLD_NOW | RTLD_LOCAL);
+   if (!lib) {
+      say(M_BAD, "Mesa       libvulkan.so.1 not found; install the Vulkan loader");
+      return 0;
+   }
+   PFN_vkGetInstanceProcAddr gipa;
+   *(void **)&gipa = dlsym(lib, "vkGetInstanceProcAddr");
+   PFN_vkCreateInstance create = gipa ? (PFN_vkCreateInstance)gipa(NULL, "vkCreateInstance") : NULL;
+   VkApplicationInfo app = { VK_STRUCTURE_TYPE_APPLICATION_INFO, .apiVersion = VK_API_VERSION_1_2 };
+   VkInstanceCreateInfo ci = { VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, .pApplicationInfo = &app };
+   VkInstance inst = VK_NULL_HANDLE;
+   if (!create || create(&ci, NULL, &inst) != VK_SUCCESS) {
+      say(M_BAD, "Mesa       Vulkan does not start; check with vulkaninfo");
+      return 0;
+   }
+   PFN_vkEnumeratePhysicalDevices enumerate =
+      (PFN_vkEnumeratePhysicalDevices)gipa(inst, "vkEnumeratePhysicalDevices");
+   PFN_vkGetPhysicalDeviceProperties2 props =
+      (PFN_vkGetPhysicalDeviceProperties2)gipa(inst, "vkGetPhysicalDeviceProperties2");
+   PFN_vkDestroyInstance destroy = (PFN_vkDestroyInstance)gipa(inst, "vkDestroyInstance");
+   VkPhysicalDevice phys[16];
+   uint32_t n = 16;
+   int found = 0, ok = 0;
+   if (enumerate(inst, &n, phys) < 0)
+      n = 0;
+   for (uint32_t i = 0; i < n; i++) {
+      VkPhysicalDeviceDriverProperties drv = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES };
+      VkPhysicalDeviceProperties2 p = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &drv };
+      props(phys[i], &p);
+      if (p.properties.vendorID != 0x8086 || drv.driverID != VK_DRIVER_ID_INTEL_OPEN_SOURCE_MESA)
+         continue;
+      found = 1;
+      if (anv_layout_for(drv.driverInfo)) {
+         say(M_OK, "Mesa       %s", drv.driverInfo);
+         ok = 1;
+      } else {
+         say(M_BAD, "Mesa       %s is not supported; use 26.1, 26.3 or 27.0", drv.driverInfo);
+      }
+   }
+   destroy(inst, NULL);
    if (!found)
-      say(M_BAD, "No Intel GPU detected");
+      say(M_BAD, "Mesa       no Intel GPU on Mesa's Vulkan driver; install vulkan-intel / mesa-vulkan-drivers");
+   return ok;
 }
 
 static int
@@ -856,7 +942,8 @@ cmd_status(void)
    row(access(p, R_OK) == 0 ? M_OK : M_BAD, "Compiler", p);
 
    section("Hardware");
-   detect_intel_gpus();
+   check_gpu();
+   check_mesa();
 
    int nkern = 0;
    DIR *d = opendir(kdir);
@@ -907,6 +994,97 @@ cmd_logs(void)
    return 0;
 }
 
+struct doctor {
+   int games, problems;
+};
+
+static void
+cb_doctor(const char *label, const char *pfx, void *ctx)
+{
+   struct doctor *doc = ctx;
+   char path[PATH_MAX + 64], line[300] = "";
+   snprintf(path, sizeof(path), "%s/drive_c/igdext_kernels/status.txt", pfx);
+   FILE *f = fopen(path, "r");
+   if (!f)
+      return;
+   if (!fgets(line, sizeof(line), f))
+      line[0] = 0;
+   fclose(f);
+   line[strcspn(line, "\r\n")] = 0;
+   doc->games++;
+   if (strstr(line, "FALLBACK")) {
+      say(M_BAD, "%s\n    %s", label, line);
+      doc->problems++;
+   }
+}
+
+/* one problem: what is wrong, then what to do about it */
+static int
+problem(const char *what, const char *fix)
+{
+   say(M_BAD, "%s", what);
+   printf("    Fix: %s\n", fix);
+   return 1;
+}
+
+static int
+cmd_doctor(void)
+{
+   char data[768], dest[1024], manifest[1280], p[1300];
+   xdg_data_home(data, sizeof(data));
+   snprintf(dest, sizeof(dest), "%s/xess-xmx", data);
+   snprintf(manifest, sizeof(manifest), "%s/vulkan/implicit_layer.d/VkLayer_xess_xmx.json", data);
+   const int sys = system_layer_installed();
+   const char *base = sys ? SYS_SHARE : dest;
+   int bad = 0;
+
+   section("Install");
+   snprintf(p, sizeof(p), "%s/libVkLayer_xess_xmx.so", dest);
+   if (sys)
+      say(M_OK, "system package");
+   else if (access(manifest, R_OK) == 0 && access(p, R_OK) == 0)
+      say(M_OK, "installed for this user");
+   else
+      bad += problem("the layer is not installed", "run 'xmxer install' or install the package");
+   if (sys && user_leftovers())
+      bad += problem("an old per-user copy overrides the package", "run '/usr/bin/xmxer uninstall'");
+   if (getenv("XMX_DISABLE"))
+      bad += problem("XMX_DISABLE is set, so the layer never loads", "unset XMX_DISABLE");
+   if (sys || access(manifest, R_OK) == 0) {
+      snprintf(p, sizeof(p), "%s/igdext64.dll", base);
+      if (access(p, R_OK))
+         bad += problem("igdext64.dll is missing", "reinstall xmxer");
+      snprintf(p, sizeof(p), "%s/tools/cm-compile.sh", base);
+      if (access(p, X_OK))
+         bad += problem("the compile script is missing", "reinstall xmxer");
+      snprintf(p, sizeof(p), "%s/igc/neo/bin", dest);
+      if (!system_compiler_installed() && access(p, R_OK))
+         bad += problem("Intel's kernel compiler is missing", "run 'xmxer fetch'");
+   }
+
+   section("Hardware");
+   if (!check_gpu())
+      bad++;
+   if (!check_mesa())
+      bad++;
+
+   section("Games");
+   struct doctor doc = { 0, 0 };
+   for_each_prefix(cb_doctor, &doc);
+   bad += doc.problems;
+   if (!doc.games)
+      say(M_INFO, "No game has run with XMX=true yet.");
+   else if (!doc.problems)
+      say(M_OK, "No fallback in the last run of %d game(s). See 'xmxer logs'.", doc.games);
+
+   putchar('\n');
+   if (bad)
+      say(M_WARN, "%d problem(s) found", bad);
+   else
+      say(M_OK, "Everything looks fine");
+   return bad != 0;
+}
+
 static int
 cmd_clear_cache(void)
 {
@@ -930,6 +1108,7 @@ static const struct command g_commands[] = {
    { "install",     cmd_install,     "install the layer for your user" },
    { "uninstall",   cmd_uninstall,   "remove it and put the original DLLs back" },
    { "status",      cmd_status,      "show what is installed" },
+   { "doctor",      cmd_doctor,      "check your setup and say what's wrong" },
    { "logs",        cmd_logs,        "show each game's last run and the compile log" },
    { "restore",     cmd_restore,     "put the original DLLs back in every game" },
    { "clear-cache", cmd_clear_cache, "delete compiled kernels" },

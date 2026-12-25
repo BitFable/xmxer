@@ -1512,6 +1512,18 @@ self_test(struct xdevice *d)
       xlog("self-test: not served (%s, %s 0x%04x%s, pipeline binaries %s)", drv.driverInfo,
            p2.properties.deviceName, p2.properties.deviceID, d->gen ? "" : ": not an Xe2 / Xe3 GPU",
            d->binaries ? "on" : "off");
+      /* into status.txt, so "xmxer logs" and "xmxer doctor" can say why XeSS is on DP4a */
+      char why[256];
+      if (drv.driverID != VK_DRIVER_ID_INTEL_OPEN_SOURCE_MESA)
+         snprintf(why, sizeof(why), "the GPU driver is not Mesa's Intel driver");
+      else if (!known)
+         snprintf(why, sizeof(why), "%s is not supported (needs Mesa 26.1, 26.3 or 27.0)", drv.driverInfo);
+      else if (!d->gen)
+         snprintf(why, sizeof(why), "GPU 0x%04x is not supported (needs Xe2 or Xe3)", p2.properties.deviceID);
+      else
+         snprintf(why, sizeof(why), "the driver does not offer pipeline binaries");
+      xmx_mkdirs(d->dir);
+      xmx_status_write(d->dir, false, why);
       mtx_unlock(&d->mtx);
       return;
    }
@@ -1535,6 +1547,12 @@ self_test(struct xdevice *d)
    d->ok = t && r == VK_SUCCESS;
    xlog("self-test %s: %s, template %s, pipeline from binary %d", d->ok ? "passed" : "FAILED", drv.driverInfo,
         t ? "round-trips" : "unusable", r);
+   if (!d->ok) {
+      char why[256];
+      snprintf(why, sizeof(why), "the layer's self-test failed on %s", drv.driverInfo);
+      xmx_mkdirs(d->dir);
+      xmx_status_write(d->dir, false, why);
+   }
    if (d->ok && d->L == &d->Lp && !strcmp(d->gen->name, "xe2")) {
       /* the patched driver on Xe2 runs XeSS' Vulkan kernels itself, at their own 256 GRF (vkwrap's driver mode):
        * the layer's 128-GRF ones would only be slower there */

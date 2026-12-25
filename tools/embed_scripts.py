@@ -27,6 +27,8 @@ def main():
         + c_array("g_embed_cm_compile_sh", cm)
         + "\n\n"
         + c_array("g_embed_get_igc_sh", igc)
+        + "\n\n"
+        + c_array("g_embed_gpu_ids", os.path.join(root, "..", "layer", "gpu-ids.txt"))
         + "\n\n#endif\n"
     )
     with open(out_path, "w", encoding="utf-8") as f:
