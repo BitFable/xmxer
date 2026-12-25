@@ -4,6 +4,8 @@ A Vulkan layer that lets XeSS use the XMX units on Intel GPUs in Proton games. I
 
 Tested working on the B580 on Cachyos
 
+https://github.com/user-attachments/assets/72bbe27b-a597-43af-a28e-4ce57dc82858
+
 ## What you need
 
 - An Xe2 or Xe3 GPU.
@@ -77,10 +79,10 @@ Add this to the game's launch options:
 XMX=true %command%
 ```
 
-Frame generation and XeLL:
+Frame generation override for games with only XeSS 2:
 
 ```sh
-XMX=true XeFG=4x XeLL=true %command%
+XMX=true XeFG=4x %command%
 ```
 
 `XeFG` takes 2x to 6x. 7x and 8x are experimental.
@@ -92,7 +94,7 @@ To see if it worked, launch with `PROTON_LOG=1` and search the log for `xess-xmx
 
 ### OptiScaler
 
-Multi-frame generation and XeLL works with it but I myself can't tell if the upscaler is using the XMX path, a proper comparison is needed. To make the game itelf expose XeSS in their settings under Optiscaler set `Dxgi=false` under `[Spoofing]` in `OptiScaler.ini`.
+The neural based upscaler, Multi-frame generation and XeLL works through Optiscaler. To make the game itself expose XeSS in their settings for Optiscaler inputs for whatever reason you want to do that set `Dxgi=false` under `[Spoofing]` in `OptiScaler.ini`.
 
 ### Other games
 
@@ -103,7 +105,7 @@ To stop the layer from loading at all, set `XMX_DISABLE=1`.
 
 ### Descriptor heaps
 
-`VK_EXT_descriptor_heap` is left on. If a game has a black screen, broken image or XeSS falls back to DP4a, try
+Some game may have issues with `VK_EXT_descriptor_heap` being left on but falling back to it's push variant performs worse in mesa anv. If a game has a black screen, broken image or XeSS falls back to DP4a, try
 `XESS_HEAP=0`.
 
 `VK_EXT_descriptor_buffer` is hidden from D3D12 games with `XMX=true`, because the XeSS kernels can't use it.
