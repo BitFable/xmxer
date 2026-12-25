@@ -1,5 +1,4 @@
-/* xmxer.c - Single-binary interactive & CLI manager for xmxer.
- * Supports: install, uninstall, status, logs, restore, clear-cache.
+/* xmxer.c - the xmxer command: "xmxer help" lists what it does.
  * No shell setup script required. Pure C11 / POSIX. */
 #define _GNU_SOURCE
 
@@ -15,6 +14,10 @@
 #include <unistd.h>
 #include <stdarg.h>
 #include "embedded_scripts.h"
+
+#ifndef XMXER_VERSION
+#define XMXER_VERSION "unknown"
+#endif
 
 /* where the pacman package puts its files (XMX_SYSROOT: a different root, for testing) */
 #ifndef XMX_SYSROOT
@@ -825,44 +828,33 @@ cmd_clear_cache(void)
    return 0;
 }
 
-static void
-item(char key, const char *name, const char *hint)
-{
-   printf("  %s%s%c%s  %-22s %s%s%s\n", BOLD, CYAN, key, RESET, name, DIM, hint, RESET);
-}
+struct command {
+   const char *name;
+   int (*run)(void);
+   const char *help;
+};
+
+static const struct command g_commands[] = {
+   { "install",     cmd_install,     "install the layer for your user" },
+   { "uninstall",   cmd_uninstall,   "remove it and put the original DLLs back" },
+   { "status",      cmd_status,      "show what is installed" },
+   { "logs",        cmd_logs,        "show each game's last run and the compile log" },
+   { "restore",     cmd_restore,     "put the original DLLs back in every game" },
+   { "clear-cache", cmd_clear_cache, "delete compiled kernels" },
+   { "fetch",       cmd_fetch,       "download Intel's kernel compiler" },
+};
+
+#define N_COMMANDS (sizeof(g_commands) / sizeof(g_commands[0]))
 
 static void
-menu(void)
+usage(FILE *f)
 {
-   char line[64];
-   for (;;) {
-      int sys = system_layer_installed();
-      printf("\n%s%s xmxer %s %sXeSS on Intel XMX cores%s\n", BOLD, g_color ? "\033[7;36m" : "", RESET, DIM, RESET);
-      printf("  %s%s%s\n\n", sys ? GREEN : DIM, sys ? "● installed by the system package" : "○ no system package", RESET);
-      item('1', "Install", sys ? "already done by the package" : "for this user");
-      item('2', "Uninstall", sys ? "remove per-user files only" : "and restore .stock DLLs");
-      item('3', "Status", "components and GPU");
-      item('4', "Logs", "prefix status and compile log");
-      item('5', "Restore DLLs", "in Steam prefixes");
-      item('6', "Clear cache", "compiled kernels");
-      item('7', "Fetch compiler", system_compiler_installed() ? "provided by the package" : "IGC, about 95 MB");
-      item('0', "Quit", "");
-      printf("\n  %s›%s ", BOLD, RESET);
-      fflush(stdout);
-      if (!fgets(line, sizeof(line), stdin))
-         break;
-      switch (line[0]) {
-      case '1': cmd_install(); break;
-      case '2': cmd_uninstall(); break;
-      case '3': cmd_status(); break;
-      case '4': cmd_logs(); break;
-      case '5': cmd_restore(); break;
-      case '6': cmd_clear_cache(); break;
-      case '7': cmd_fetch(); break;
-      case '0': case 'q': case 'Q': return;
-      default: say(M_WARN, "Invalid option."); break;
-      }
-   }
+   fprintf(f, "xmxer %s - XeSS on Intel XMX cores under Proton\n\nUsage: xmxer <command>\n\nCommands:\n",
+           XMXER_VERSION);
+   for (size_t i = 0; i < N_COMMANDS; i++)
+      fprintf(f, "  %-12s %s\n", g_commands[i].name, g_commands[i].help);
+   fprintf(f, "  %-12s %s\n  %-12s %s\n", "version", "print the version", "help", "show this list");
+   fprintf(f, "\nGame launch option: XMX=true %%command%%\n");
 }
 
 int
@@ -870,18 +862,19 @@ main(int argc, char **argv)
 {
    const char *term = getenv("TERM"), *nc = getenv("NO_COLOR");
    g_color = isatty(STDOUT_FILENO) && !(nc && nc[0]) && !(term && !strcmp(term, "dumb"));
-   if (argc < 2) {
-      menu();
+   const char *cmd = argc > 1 ? argv[1] : "help";
+   if (!strcmp(cmd, "help") || !strcmp(cmd, "-h") || !strcmp(cmd, "--help")) {
+      usage(stdout);
       return 0;
    }
-   const char *cmd = argv[1];
-   if (!strcmp(cmd, "install"))     return cmd_install();
-   if (!strcmp(cmd, "uninstall"))   return cmd_uninstall();
-   if (!strcmp(cmd, "status"))      return cmd_status();
-   if (!strcmp(cmd, "logs"))        return cmd_logs();
-   if (!strcmp(cmd, "restore"))     return cmd_restore();
-   if (!strcmp(cmd, "clear-cache")) return cmd_clear_cache();
-   if (!strcmp(cmd, "fetch"))       return cmd_fetch();
-   fprintf(stderr, "Usage: %s [install|uninstall|status|logs|restore|clear-cache|fetch]\n", argv[0]);
+   if (!strcmp(cmd, "version") || !strcmp(cmd, "-v") || !strcmp(cmd, "--version")) {
+      printf("xmxer %s\n", XMXER_VERSION);
+      return 0;
+   }
+   for (size_t i = 0; i < N_COMMANDS; i++)
+      if (!strcmp(cmd, g_commands[i].name))
+         return g_commands[i].run();
+   fprintf(stderr, "xmxer: unknown command '%s'\n\n", cmd);
+   usage(stderr);
    return 1;
 }

@@ -25,7 +25,7 @@ Each release includes the following assets:
   - `tools/cm-compile.sh`
   - `tools/get-igc.sh`
   - `License.md`
-- `xmxer-0.1.0-1-x86_64.pkg.tar.zst` Arch Linux package compatible with Arch-based distributions, including CachyOS.
+- `xmxer-<version>-1-x86_64.pkg.tar.zst` Arch Linux package compatible with Arch-based distributions, including CachyOS.
 
 ## Building from Source
 
@@ -57,6 +57,17 @@ NOTE: Mesa 26.1 or newer is needed on Ubuntu and Debian.
 
 `make install` also downloads Intel's kernel compiler (about 95 MB). If that fails, run `xmxer fetch` later.
 The `xmxer` command goes in `~/.local/bin`, so make sure that's in your `PATH`.
+
+## Commands
+
+```sh
+xmxer              # list the commands
+xmxer doctor       # check your setup and say what's wrong
+xmxer status       # what is installed
+xmxer logs         # did XeSS run on XMX in each game
+```
+
+The others are `install`, `uninstall`, `restore`, `clear-cache`, `fetch` and `version`.
 
 ## Use
 
