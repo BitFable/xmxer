@@ -920,14 +920,26 @@ static const struct command g_commands[] = {
 
 #define N_COMMANDS (sizeof(g_commands) / sizeof(g_commands[0]))
 
+static int
+command_available(const char *name)
+{
+   if (!system_layer_installed())
+      return 1;
+   if (!strcmp(name, "install"))
+      return 0;
+   /* Keep uninstall reachable only when old per-user files override the system package. */
+   if (!strcmp(name, "uninstall"))
+      return user_leftovers();
+   return 1;
+}
+
 static void
 usage(FILE *f)
 {
    fprintf(f, "xmxer %s - XeSS on Intel XMX cores under Proton\n\nUsage: xmxer <command>\n\nCommands:\n",
            XMXER_VERSION);
-   int sys_pkg = system_layer_installed();
    for (size_t i = 0; i < N_COMMANDS; i++) {
-      if (sys_pkg && (!strcmp(g_commands[i].name, "install") || !strcmp(g_commands[i].name, "uninstall")))
+      if (!command_available(g_commands[i].name))
          continue;
       fprintf(f, "  %-12s %s\n", g_commands[i].name, g_commands[i].help);
    }
@@ -950,7 +962,7 @@ main(int argc, char **argv)
       return 0;
    }
    for (size_t i = 0; i < N_COMMANDS; i++)
-      if (!strcmp(cmd, g_commands[i].name))
+      if (!strcmp(cmd, g_commands[i].name) && command_available(g_commands[i].name))
          return g_commands[i].run();
    fprintf(stderr, "xmxer: unknown command '%s'\n\n", cmd);
    usage(stderr);
