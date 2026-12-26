@@ -46,6 +46,7 @@
 #include "anvbin.h"
 #include "cmk.h"
 #include "compile.h"
+#include "paths.h"
 #include "shim.h"
 #include "drawprof.h"
 #include "engine.h"
@@ -1524,6 +1525,15 @@ self_test(struct xdevice *d)
          snprintf(why, sizeof(why), "the driver does not offer pipeline binaries");
       xmx_mkdirs(d->dir);
       xmx_status_write(d->dir, false, why);
+      mtx_unlock(&d->mtx);
+      return;
+   }
+   char ocloc[512];
+   if (!xmx_find_ocloc(ocloc, sizeof(ocloc))) {
+      /* otherwise XeSS would take the XMX path and every kernel would fail */
+      xlog("self-test: not served (%s)", ocloc);
+      xmx_mkdirs(d->dir);
+      xmx_status_write(d->dir, false, ocloc);
       mtx_unlock(&d->mtx);
       return;
    }
@@ -5687,6 +5697,8 @@ x_CreateDevice(VkPhysicalDevice phys, const VkDeviceCreateInfo *ci_in, const VkA
     * before the game's XeSS asks the shim (the extension context is made on this device, so after it); a marker
     * that also lists a kernel of the classic heap stays. Only for vkd3d-proton's devices on a GPU the layer serves:
     * a launcher's device says nothing about the game's. */
+   if (xmx_engine_is_vkd3d(in->engine) && d->gen && d->dir[0])
+      xmx_forget_old_failures(d->dir);
    if (xmx_engine_is_vkd3d(in->engine) && d->gen && d->dir[0] && !has_ext(ci_in, "VK_EXT_descriptor_heap")) {
       const int n = xmx_failed_heap_aside(d->dir);
       if (n > 0)

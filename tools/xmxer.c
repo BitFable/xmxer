@@ -19,6 +19,7 @@
 
 /* the layer's own list of Mesa versions, so that doctor cannot disagree with it */
 #include "../layer/src/layouts.h"
+#include "../layer/src/paths.h"
 #define VK_NO_PROTOTYPES
 #include <vulkan/vulkan.h>
 
@@ -89,9 +90,10 @@ system_layer_installed(void)
 }
 
 static int
-system_compiler_installed(void)
+compiler_installed(void)
 {
-   return access(SYS_SHARE "/igc/neo/bin", R_OK) == 0 && access(SYS_SHARE "/igc/igc", R_OK) == 0;
+   char buf[512];
+   return xmx_find_ocloc(buf, sizeof(buf)) != NULL;
 }
 
 static const char *
@@ -231,35 +233,6 @@ remove_tree(const char *path)
       return rmdir(path);
    }
    return unlink(path);
-}
-
-static int
-copy_tree(const char *src, const char *dst)
-{
-   struct stat st;
-   if (stat(src, &st) != 0)
-      return -1;
-   if (S_ISDIR(st.st_mode)) {
-      if (mkdir_p(dst) != 0)
-         return -1;
-      DIR *d = opendir(src);
-      if (!d)
-         return -1;
-      struct dirent *e;
-      int rc = 0;
-      while ((e = readdir(d))) {
-         if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, ".."))
-            continue;
-         char s[1536], t[1536];
-         snprintf(s, sizeof(s), "%s/%s", src, e->d_name);
-         snprintf(t, sizeof(t), "%s/%s", dst, e->d_name);
-         if (copy_tree(s, t) != 0)
-            rc = -1;
-      }
-      closedir(d);
-      return rc;
-   }
-   return copy_file(src, dst, st.st_mode & 0777);
 }
 
 /* removes a DLL the layer added where there was none (<name>.xmx-added holds its size, see layer/src/shim.c) */
@@ -561,8 +534,8 @@ cmd_install(void)
    if (system_layer_installed()) {
       say(M_OK, "Already installed system-wide by the package manager.");
       say(M_INFO, "Nothing was copied to your home directory.");
-      if (!system_compiler_installed())
-         say(M_WARN, "The package's compiler is missing; reinstall the package.");
+      if (!compiler_installed())
+         say(M_WARN, "ocloc not found: install intel-compute-runtime (Debian/Ubuntu: intel-ocloc).");
       if (user_leftovers())
          warn_leftovers();
       printf("\n  Steam launch option:  %sXMX=true %%command%%%s\n", BOLD, RESET);
@@ -607,16 +580,6 @@ cmd_install(void)
       return 1;
    }
 
-   /* Install embedded tools/cm-compile.sh & tools/get-igc.sh (prefer disk copy if present) */
-   {
-      char dst_cm[1280], dst_igc[1280];
-      snprintf(dst_cm, sizeof(dst_cm), "%s/tools/cm-compile.sh", dest);
-      snprintf(dst_igc, sizeof(dst_igc), "%s/tools/get-igc.sh", dest);
-      if (write_bytes(dst_cm, g_embed_cm_compile_sh, g_embed_cm_compile_sh_len, 0755) == 0)
-         say(M_OK, "tools/cm-compile.sh");
-      if (write_bytes(dst_igc, g_embed_get_igc_sh, g_embed_get_igc_sh_len, 0755) == 0)
-         say(M_OK, "tools/get-igc.sh");
-   }
 
    /* Copy igdext64.dll if present */
    const char *dll_cands[] = { "igdext64.dll", "../igdext64.dll", "../shim/igdext64.dll",
@@ -662,35 +625,13 @@ cmd_install(void)
       }
    }
 
-   /* Copy igc/ if present */
-   int found_igc = system_compiler_installed();
-   if (found_igc)
-      say(M_OK, "compiler     using %s/igc (not copied)", SYS_SHARE);
-   const char *igc_cands[] = { "igc", "../igc" };
-   for (size_t i = 0; !found_igc && i < sizeof(igc_cands) / sizeof(igc_cands[0]); i++) {
-      if (igc_cands[i][0] == '/')
-         snprintf(src, sizeof(src), "%s", igc_cands[i]);
+   {
+      char opath[512];
+      if (xmx_find_ocloc(opath, sizeof(opath)))
+         say(M_OK, "compiler     %s (system)", opath);
       else
-         snprintf(src, sizeof(src), "%s/%s", sdir, igc_cands[i]);
-      struct stat st;
-      if (stat(src, &st) == 0 && S_ISDIR(st.st_mode)) {
-         char dst[1280];
-         snprintf(dst, sizeof(dst), "%s/igc", dest);
-         if (strcmp(src, dst) != 0) {
-            remove_tree(dst);
-            if (copy_tree(src, dst) != 0) {
-               remove_tree(dst);
-               say(M_BAD, "could not copy the compiler (disk full?)");
-               return 1;
-            }
-         }
-         say(M_OK, "igc/");
-         found_igc = 1;
-         break;
-      }
+         say(M_WARN, "%s", opath);
    }
-   if (!found_igc)
-      say(M_WARN, "compiler missing; run 'xmxer fetch' (~95 MB)");
 
    if (write_manifest(layer_dir, so_dst) != 0) {
       perror("write manifest");
@@ -699,52 +640,6 @@ cmd_install(void)
    say(M_OK, "manifest     %s/VkLayer_xess_xmx.json", layer_dir);
    printf("\n  Steam launch option:  %sXMX=true %%command%%%s\n", BOLD, RESET);
    printf("  %sRemove XMX=true to restore any backed-up .stock DLL.%s\n", DIM, RESET);
-   return 0;
-}
-
-static int
-cmd_fetch(void)
-{
-   char data[768], dest[1024], tools_dst[1100], script[1280], p[1280];
-   xdg_data_home(data, sizeof(data));
-   snprintf(dest, sizeof(dest), "%s/xess-xmx", data);
-   snprintf(tools_dst, sizeof(tools_dst), "%s/tools", dest);
-   snprintf(script, sizeof(script), "%s/get-igc.sh", tools_dst);
-
-   section("Compiler");
-   if (system_compiler_installed()) {
-      say(M_OK, "Already provided by the package in %s/igc.", SYS_SHARE);
-      say(M_INFO, "Nothing to download.");
-      return 0;
-   }
-
-   if (mkdir_p(tools_dst) != 0) {
-      perror("mkdir");
-      return 1;
-   }
-   if (write_bytes(script, g_embed_get_igc_sh, g_embed_get_igc_sh_len, 0755) != 0) {
-      perror("write get-igc.sh");
-      return 1;
-   }
-   say(M_INFO, "Fetching IGC 2.10.10 + ocloc into %s/igc", dest);
-   fflush(stdout);
-   /* no shell in between: a path with a quote in it must not become a command */
-   int status = -1;
-   pid_t pid = fork();
-   if (pid == 0) {
-      execlp("bash", "bash", script, dest, (char *)NULL);
-      _exit(127);
-   }
-   if (pid < 0 || waitpid(pid, &status, 0) != pid || !WIFEXITED(status) || WEXITSTATUS(status) != 0) {
-      fprintf(stderr, "xmxer fetch: get-igc.sh failed (check internet, curl, ar/binutils, and tar).\n");
-      return 1;
-   }
-   snprintf(p, sizeof(p), "%s/igdext64.dll", dest);
-   if (access(p, R_OK) != 0 && access(SYS_SHARE "/igdext64.dll", R_OK) != 0)
-      say(M_WARN, "igdext64.dll missing; place it at %s", p);
-   snprintf(p, sizeof(p), "%s/ControlLib.dll", dest);
-   if (access(p, R_OK) != 0)
-      say(M_INFO, "ControlLib.dll missing (optional, for XeFG=2x..8x); place it at %s", p);
    return 0;
 }
 
@@ -936,10 +831,11 @@ cmd_status(void)
    row(access(p, R_OK) == 0 ? M_OK : M_BAD, "Shim DLL", p);
    snprintf(p, sizeof(p), "%s/ControlLib.dll", base);
    row(access(p, R_OK) == 0 ? M_OK : M_INFO, "MFG DLL", p);
-   snprintf(p, sizeof(p), "%s/tools/cm-compile.sh", base);
-   row(access(p, X_OK) == 0 ? M_OK : M_BAD, "Script", p);
-   snprintf(p, sizeof(p), "%s/igc", system_compiler_installed() ? SYS_SHARE : dest);
-   row(access(p, R_OK) == 0 ? M_OK : M_BAD, "Compiler", p);
+   {
+      char opath[512];
+      int have_ocloc = (xmx_find_ocloc(opath, sizeof(opath)) != NULL);
+      row(have_ocloc ? M_OK : M_BAD, "Compiler", opath);
+   }
 
    section("Hardware");
    check_gpu();
@@ -1054,12 +950,8 @@ cmd_doctor(void)
       snprintf(p, sizeof(p), "%s/igdext64.dll", base);
       if (access(p, R_OK))
          bad += problem("igdext64.dll is missing", "reinstall xmxer");
-      snprintf(p, sizeof(p), "%s/tools/cm-compile.sh", base);
-      if (access(p, X_OK))
-         bad += problem("the compile script is missing", "reinstall xmxer");
-      snprintf(p, sizeof(p), "%s/igc/neo/bin", dest);
-      if (!system_compiler_installed() && access(p, R_OK))
-         bad += problem("Intel's kernel compiler is missing", "run 'xmxer fetch'");
+      if (!compiler_installed())
+         bad += problem("ocloc not found", "install intel-compute-runtime (Debian/Ubuntu: intel-ocloc)");
    }
 
    section("Hardware");
@@ -1112,7 +1004,6 @@ static const struct command g_commands[] = {
    { "logs",        cmd_logs,        "show each game's last run and the compile log" },
    { "restore",     cmd_restore,     "put the original DLLs back in every game" },
    { "clear-cache", cmd_clear_cache, "delete compiled kernels" },
-   { "fetch",       cmd_fetch,       "download Intel's kernel compiler" },
 };
 
 #define N_COMMANDS (sizeof(g_commands) / sizeof(g_commands[0]))

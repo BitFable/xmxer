@@ -1,6 +1,6 @@
 #!/bin/bash
 # install.sh - Install or uninstall xmxer Vulkan layer and DLLs for the current user.
-# Fetches pinned IGC 2.10.10 + ocloc (~95 MB) online via tools/get-igc.sh unless --no-fetch is passed.
+# Uses the system ocloc (intel-compute-runtime / intel-graphics-compiler).
 set -eu
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -50,14 +50,14 @@ case "${1:-install}" in
       do_uninstall
       exit 0
       ;;
-   install|--install|--no-fetch|"")
+   install|--install|"")
       ;;
    -h|--help)
-      echo "Usage: ./install.sh [install|--no-fetch|uninstall]"
+      echo "Usage: ./install.sh [install|uninstall]"
       exit 0
       ;;
    *)
-      echo "Unknown option: $1 (use install, --no-fetch, or uninstall)" >&2
+      echo "Unknown option: $1 (use install or uninstall)" >&2
       exit 1
       ;;
 esac
@@ -72,7 +72,7 @@ if [ -f /usr/lib/libVkLayer_xess_xmx.so ] && [ -f /usr/share/vulkan/implicit_lay
 fi
 
 echo "Installing xmxer into $DEST ..."
-mkdir -p "$DEST/tools" "$LAYER_DIR"
+mkdir -p "$DEST" "$LAYER_DIR"
 
 [ -f "$HERE/libVkLayer_xess_xmx.so" ] || { echo "ERROR: libVkLayer_xess_xmx.so not found in $HERE" >&2; exit 1; }
 install -m755 "$HERE/libVkLayer_xess_xmx.so" "$DEST/libVkLayer_xess_xmx.so"
@@ -93,12 +93,6 @@ for dll in igdext64.dll ControlLib.dll; do
    fi
 done
 
-for s in cm-compile.sh get-igc.sh; do
-   if [ -f "$HERE/tools/$s" ]; then
-      install -m755 "$HERE/tools/$s" "$DEST/tools/$s"
-      echo "  [ok] tools/$s"
-   fi
-done
 
 cat > "$MANIFEST" << JSON
 {
@@ -121,13 +115,13 @@ cat > "$MANIFEST" << JSON
 JSON
 echo "  [ok] $MANIFEST"
 
-if [ "${1:-}" != "--no-fetch" ] && [ ! -d "$DEST/igc" ] && [ -x "$DEST/tools/get-igc.sh" ]; then
-   echo
-   echo "Fetching pinned IGC 2.10.10 + ocloc (~95 MB)..."
-   bash "$DEST/tools/get-igc.sh" "$DEST"
-fi
 
 echo
+if ! command -v ocloc >/dev/null 2>&1; then
+   echo "[!] You need to install intel-compute-runtime (Debian/Ubuntu: intel-ocloc)."
+   echo "    Without it XeSS stays on DP4a."
+   echo
+fi
 echo "Done! Steam launch options:"
 echo "  XMX=true %command%"
 echo "  XMX=true XeFG=4x XeLL=true %command%"

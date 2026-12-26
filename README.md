@@ -10,6 +10,7 @@ https://github.com/user-attachments/assets/72bbe27b-a597-43af-a28e-4ce57dc82858
 
 - An Xe2 or Xe3 GPU.
 - Mesa's Intel Vulkan driver, version 26.1, 26.3 or 27.0.
+- `intel-compute-runtime` (Debian and Ubuntu: `intel-ocloc`).
 
 ## Releases
 
@@ -24,8 +25,6 @@ Each release includes the following assets:
   - `VkLayer_xess_xmx.json`
   - `igdext64.dll`
   - `ControlLib.dll`
-  - `tools/cm-compile.sh`
-  - `tools/get-igc.sh`
   - `License.md`
 - `xmxer-<version>-1-x86_64.pkg.tar.zst` Arch Linux package compatible with Arch-based distributions, including CachyOS.
 
@@ -57,7 +56,7 @@ VULKAN_HEADERS=~/Vulkan-Headers make install
 
 NOTE: Mesa 26.1 or newer is needed on Ubuntu and Debian.
 
-`make install` also downloads Intel's kernel compiler (about 95 MB). If that fails, run `xmxer fetch` later.
+Kernels are compiled with your system's `ocloc`, so install `intel-compute-runtime` (Debian and Ubuntu: `intel-ocloc`).
 The `xmxer` command goes in `~/.local/bin`, so make sure that's in your `PATH`.
 
 ## Commands
@@ -69,7 +68,7 @@ xmxer status       # what is installed
 xmxer logs         # did XeSS run on XMX in each game
 ```
 
-The others are `install`, `uninstall`, `restore`, `clear-cache`, `fetch` and `version`.
+The others are `install`, `uninstall`, `restore`, `clear-cache` and `version`.
 
 ## Use
 
