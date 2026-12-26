@@ -14,6 +14,9 @@
 #include <stddef.h>
 #include <stdint.h>
 
+/* part of the kernel cache key: change it whenever the rewrite's output changes */
+#define XMX_SPV_FIX_VERSION "ptr2u-2"
+
 int xmx_spv_rewrite_file(const char *in_path, const char *out_path);
 
 int xmx_spv_rewrite_buf(const uint32_t *words, size_t nwords,

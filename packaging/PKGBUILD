@@ -8,7 +8,7 @@ options=('!debug')
 url="https://github.com/BitFable/xmxer"
 license=('custom:UPL')
 depends=('glibc' 'intel-compute-runtime' 'vulkan-icd-loader')
-makedepends=('binutils' 'cmake' 'curl' 'gcc' 'glslang' 'mingw-w64-gcc' 'ninja' 'python' 'tar' 'vulkan-headers')
+makedepends=('binutils' 'cmake' 'gcc' 'glslang' 'mingw-w64-gcc' 'ninja' 'python' 'vulkan-headers')
 optdepends=('vulkan-intel: Intel ANV Vulkan driver')
 source=()
 

@@ -32,15 +32,6 @@
  * Adding both LinkageAttributes(Import) and VectorComputeFunctionINTEL makes
  * all 116 tested XeSS kernels compile cleanly through system ocloc (26.44+)
  * in both binding-table and bindless heap modes.
- *
- * Performance
- * -----------
- * - Kernels <= 128 KiB are read into a stack buffer (no input malloc).
- * - A read-only pre-scan returns 0 with zero heap allocations when a module
- *   lacks surface types or OpConvertPtrToU instructions.
- * - Surface type and value lookups use direct-indexed arrays bounded by the
- *   SPIR-V ID bound (O(1) per instruction).
- * - Output is sized exactly once and written in a single linear sweep.
  */
 #include "spv_fix.h"
 
@@ -68,7 +59,6 @@ enum {
    OP_TYPE_IMAGE = 25,
    OP_TYPE_SAMPLER = 26,
    OP_TYPE_FUNCTION = 33,
-   OP_CONSTANT_FALSE = 42,
    OP_FUNCTION = 54,
    OP_FUNCTION_PARAMETER = 55,
    OP_FUNCTION_END = 56,
@@ -81,8 +71,11 @@ enum {
    OP_GROUP_DECORATE = 74,
    OP_GROUP_MEMBER_DECORATE = 75,
    OP_CONVERT_PTR_TO_U = 117,
-   OP_DECORATE_ID = 5632,
-   OP_DECORATE_STRING = 5633,
+   OP_MODULE_PROCESSED = 330,
+   OP_EXECUTION_MODE_ID = 331,
+   OP_DECORATE_ID = 332,
+   OP_DECORATE_STRING = 5632,
+   OP_MEMBER_DECORATE_STRING = 5633,
    OP_TYPE_BUFFER_SURFACE_INTEL = 6086,
 
    DEC_LINKAGE_ATTRIBUTES = 41,
@@ -150,7 +143,8 @@ is_pre_type_op(uint16_t op)
    case OP_SOURCE_EXTENSION:
    case OP_NAME:
    case OP_MEMBER_NAME:
-   case OP_CONSTANT_FALSE:
+   case OP_MODULE_PROCESSED:
+   case OP_EXECUTION_MODE_ID:
    case OP_DECORATE:
    case OP_MEMBER_DECORATE:
    case OP_DECORATION_GROUP:
@@ -158,6 +152,7 @@ is_pre_type_op(uint16_t op)
    case OP_GROUP_MEMBER_DECORATE:
    case OP_DECORATE_ID:
    case OP_DECORATE_STRING:
+   case OP_MEMBER_DECORATE_STRING:
       return 1;
    default:
       return 0;
@@ -301,7 +296,8 @@ xmx_spv_rewrite_buf(const uint32_t *words, size_t nwords,
       return err;
    }
 
-   size_t extra_words = (size_t)hits;
+   /* every OpConvertPtrToU that becomes a call grows by one word */
+   size_t extra_words = n_ptr2u;
    for (size_t s = 0; s < n_sigs; s++)
       extra_words += 4u + sigs[s].mangled_words + 3u + 4u + 9u;
 
@@ -342,7 +338,7 @@ xmx_spv_rewrite_buf(const uint32_t *words, size_t nwords,
          }
          ins_dec = 1;
       }
-      if (!ins_ty && (op == OP_FUNCTION || op == OP_VARIABLE)) {
+      if (!ins_ty && op == OP_FUNCTION) {
          for (size_t s = 0; s < n_sigs; s++) {
             const struct sig_entry *e = &sigs[s];
             emit_hdr(&wp, OP_TYPE_FUNCTION, 4);
@@ -382,6 +378,12 @@ xmx_spv_rewrite_buf(const uint32_t *words, size_t nwords,
                break;
             }
          }
+         if (!fn_id) { /* no signature recorded: leave the instruction alone */
+            memcpy(wp, words + i, (size_t)wc * sizeof(uint32_t));
+            wp += wc;
+            i += wc;
+            continue;
+         }
          emit_hdr(&wp, OP_FUNCTION_CALL, 5);
          emit_word(&wp, ret_ty);
          emit_word(&wp, res_id);
@@ -415,8 +417,7 @@ xmx_spv_rewrite_file(const char *in_path, const char *out_path)
    size_t bytes = (size_t)st.st_size;
    size_t nwords = bytes / 4u;
 
-   uint32_t stack_buf[32768];
-   uint32_t *in_words = (bytes <= sizeof(stack_buf)) ? stack_buf : malloc(bytes);
+   uint32_t *in_words = malloc(bytes);
    if (!in_words)
       return -1;
 
@@ -424,8 +425,7 @@ xmx_spv_rewrite_file(const char *in_path, const char *out_path)
    if (!f || fread(in_words, 1, bytes, f) != bytes) {
       if (f)
          fclose(f);
-      if (in_words != stack_buf)
-         free(in_words);
+      free(in_words);
       return -1;
    }
    fclose(f);
@@ -433,8 +433,7 @@ xmx_spv_rewrite_file(const char *in_path, const char *out_path)
    uint32_t *out_words = NULL;
    size_t out_nwords = 0;
    int rc = xmx_spv_rewrite_buf(in_words, nwords, &out_words, &out_nwords);
-   if (in_words != stack_buf)
-      free(in_words);
+   free(in_words);
 
    if (rc <= 0)
       return rc;

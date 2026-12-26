@@ -3,8 +3,7 @@
 
 /* Single point of path discovery shared by layer/src/compile.c and tools/xmxer.c.
  *
- * Centralizes cache/data directory resolution, optional helper-script overrides,
- * and system ocloc lookup so candidate order cannot drift across components.
+ * The cache folder and the system ocloc, found the same way by both.
  *
  * Inside Steam's Pressure Vessel container, the host /usr tree is commonly
  * absent from PATH and mounted at /run/host/usr instead. Checking explicit
@@ -30,34 +29,6 @@ xmx_cache_base(char *buf, size_t len)
       snprintf(buf, len, "%s/.cache/xess-xmx", home);
    else
       return false;
-   return true;
-}
-
-/* <XDG_DATA_HOME or ~/.local/share>/xess-xmx; relative paths treated as unset. */
-static inline bool
-xmx_data_base(char *buf, size_t len)
-{
-   const char *xdg = getenv("XDG_DATA_HOME"), *home = getenv("HOME");
-   if (xdg && xdg[0] == '/')
-      snprintf(buf, len, "%s/xess-xmx", xdg);
-   else if (home && home[0] == '/')
-      snprintf(buf, len, "%s/.local/share/xess-xmx", home);
-   else
-      return false;
-   return true;
-}
-
-/* Optional explicit helper override (XMX_LAYER_HELPER, else ANV_CM_HELPER).
- * Returns false when neither variable is set so compile.c spawns ocloc directly. */
-static inline bool
-xmx_find_helper(char *buf, size_t len)
-{
-   const char *h = getenv("XMX_LAYER_HELPER");
-   if (!h || !h[0])
-      h = getenv("ANV_CM_HELPER");
-   if (!h || !h[0])
-      return false;
-   snprintf(buf, len, "%s", h);
    return true;
 }
 
@@ -111,7 +82,7 @@ xmx_find_ocloc(char *buf, size_t len)
       }
    }
 
-   snprintf(buf, len, "ocloc (not found; install intel-compute-runtime)");
+   snprintf(buf, len, "ocloc not found: install intel-compute-runtime (Debian/Ubuntu: intel-ocloc)");
    return NULL;
 }
 

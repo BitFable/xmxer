@@ -42,11 +42,9 @@ bool xmx_kernel_get(const struct xmx_dev_info *dev, const char *sdir, int id, co
 #define XMX_FAILED_FILE "compile_failed.txt"
 #define XMX_FAILED_HEAP_FILE "compile_failed_heap.txt"
 
-/* Remove ephemeral per-run marker files from sdir (compile_failed.txt,
- * compile_failed_heap.txt, ran_upscaling, ran_framegen, anv_canary,
- * layer_canary, status.txt) so they are recreated fresh on every run.
- * Reusable kernel captures (*.spv, *.opt, *.fg) are left untouched. */
-void xmx_clear_run_markers(const char *sdir);
+/* A failure mark keeps XeSS on DP4a across launches. One made by another compiler (or another version of our rewrite)
+ * says nothing about this one: the marks are removed when the compiler has changed since the last launch. */
+void xmx_forget_old_failures(const char *sdir);
 
 /* appends "<id> <hash>[ <word>]" to the marker (word: NULL, "layer" or "heap") */
 void xmx_failed_mark(const char *sdir, int id, const char *hash, const char *word);
@@ -61,16 +59,8 @@ int xmx_failed_heap_aside(const char *sdir);
  * kernels it listed, 0 if nothing was set aside. */
 unsigned xmx_failed_heap_back(const char *sdir);
 
-/* Generation of the toolchain (IGC/ocloc file names, the compile script's code, the layer's packer version,
- * CM_DEVICE), for this process's compile script; xmx_toolchain_gen_for: for the script at that path (NULL: none). */
+/* The compiler's part of the cache key: ocloc, libigc, the rewrite and packer versions, CM_DEVICE. */
 uint32_t xmx_toolchain_gen(void);
-uint32_t xmx_toolchain_gen_for(const char *helper_script);
-/* FNV-1a step over a script's code: blank lines and comment lines (the first character other than a space or a tab is
- * '#') are left out, every other line goes in with a '\n' (also the last one if it has none), then the number of bytes
- * that went in. So a change of a comment keeps the cached kernels. tools/session-check.sh computes the same, to find
- * the cache files of older generations; the patched driver (patches/0001, anv_cm_toolchain_gen) still hashes its
- * scripts byte for byte. A comment at the end of a line of code counts as code. */
-uint32_t xmx_script_hash(uint32_t h, const uint8_t *s, size_t n);
 
 /* Appends a line to the compile log (CM_LOG, else ~/.cache/xess-xmx/compile.log), as the driver does. */
 void xmx_compile_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));

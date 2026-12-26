@@ -50,14 +50,14 @@ case "${1:-install}" in
       do_uninstall
       exit 0
       ;;
-   install|--install|--no-fetch|"")
+   install|--install|"")
       ;;
    -h|--help)
-      echo "Usage: ./install.sh [install|--no-fetch|uninstall]"
+      echo "Usage: ./install.sh [install|uninstall]"
       exit 0
       ;;
    *)
-      echo "Unknown option: $1 (use install, --no-fetch, or uninstall)" >&2
+      echo "Unknown option: $1 (use install or uninstall)" >&2
       exit 1
       ;;
 esac
@@ -72,7 +72,7 @@ if [ -f /usr/lib/libVkLayer_xess_xmx.so ] && [ -f /usr/share/vulkan/implicit_lay
 fi
 
 echo "Installing xmxer into $DEST ..."
-mkdir -p "$DEST/tools" "$LAYER_DIR"
+mkdir -p "$DEST" "$LAYER_DIR"
 
 [ -f "$HERE/libVkLayer_xess_xmx.so" ] || { echo "ERROR: libVkLayer_xess_xmx.so not found in $HERE" >&2; exit 1; }
 install -m755 "$HERE/libVkLayer_xess_xmx.so" "$DEST/libVkLayer_xess_xmx.so"
@@ -117,6 +117,11 @@ echo "  [ok] $MANIFEST"
 
 
 echo
+if ! command -v ocloc >/dev/null 2>&1; then
+   echo "[!] You need to install intel-compute-runtime (Debian/Ubuntu: intel-ocloc)."
+   echo "    Without it XeSS stays on DP4a."
+   echo
+fi
 echo "Done! Steam launch options:"
 echo "  XMX=true %command%"
 echo "  XMX=true XeFG=4x XeLL=true %command%"

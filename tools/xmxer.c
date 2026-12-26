@@ -90,7 +90,7 @@ system_layer_installed(void)
 }
 
 static int
-system_compiler_installed(void)
+compiler_installed(void)
 {
    char buf[512];
    return xmx_find_ocloc(buf, sizeof(buf)) != NULL;
@@ -534,8 +534,8 @@ cmd_install(void)
    if (system_layer_installed()) {
       say(M_OK, "Already installed system-wide by the package manager.");
       say(M_INFO, "Nothing was copied to your home directory.");
-      if (!system_compiler_installed())
-         say(M_WARN, "System ocloc not found (install intel-compute-runtime).");
+      if (!compiler_installed())
+         say(M_WARN, "ocloc not found: install intel-compute-runtime (Debian/Ubuntu: intel-ocloc).");
       if (user_leftovers())
          warn_leftovers();
       printf("\n  Steam launch option:  %sXMX=true %%command%%%s\n", BOLD, RESET);
@@ -640,29 +640,6 @@ cmd_install(void)
    say(M_OK, "manifest     %s/VkLayer_xess_xmx.json", layer_dir);
    printf("\n  Steam launch option:  %sXMX=true %%command%%%s\n", BOLD, RESET);
    printf("  %sRemove XMX=true to restore any backed-up .stock DLL.%s\n", DIM, RESET);
-   return 0;
-}
-
-static int
-cmd_fetch(void)
-{
-   char data[768], dest[1024], p[1280], opath[512];
-   xdg_data_home(data, sizeof(data));
-   snprintf(dest, sizeof(dest), "%s/xess-xmx", data);
-
-   section("Compiler");
-   if (!xmx_find_ocloc(opath, sizeof(opath))) {
-      say(M_BAD, "%s", opath);
-      say(M_INFO, "Install intel-compute-runtime (Arch/CachyOS: sudo pacman -S intel-compute-runtime).");
-      return 1;
-   }
-   say(M_OK, "Using system %s.", opath);
-   snprintf(p, sizeof(p), "%s/igdext64.dll", dest);
-   if (access(p, R_OK) != 0 && access(SYS_SHARE "/igdext64.dll", R_OK) != 0)
-      say(M_WARN, "igdext64.dll missing; place it at %s", p);
-   snprintf(p, sizeof(p), "%s/ControlLib.dll", dest);
-   if (access(p, R_OK) != 0 && access(SYS_SHARE "/ControlLib.dll", R_OK) != 0)
-      say(M_INFO, "ControlLib.dll missing (optional, for XeFG=2x..8x); place it at %s", p);
    return 0;
 }
 
@@ -973,8 +950,8 @@ cmd_doctor(void)
       snprintf(p, sizeof(p), "%s/igdext64.dll", base);
       if (access(p, R_OK))
          bad += problem("igdext64.dll is missing", "reinstall xmxer");
-      if (!system_compiler_installed())
-         bad += problem("system ocloc not found", "install intel-compute-runtime");
+      if (!compiler_installed())
+         bad += problem("ocloc not found", "install intel-compute-runtime (Debian/Ubuntu: intel-ocloc)");
    }
 
    section("Hardware");
@@ -1027,7 +1004,6 @@ static const struct command g_commands[] = {
    { "logs",        cmd_logs,        "show each game's last run and the compile log" },
    { "restore",     cmd_restore,     "put the original DLLs back in every game" },
    { "clear-cache", cmd_clear_cache, "delete compiled kernels" },
-   { "fetch",       cmd_fetch,       "download Intel's kernel compiler" },
 };
 
 #define N_COMMANDS (sizeof(g_commands) / sizeof(g_commands[0]))
