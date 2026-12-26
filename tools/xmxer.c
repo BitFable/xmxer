@@ -890,93 +890,6 @@ cmd_logs(void)
    return 0;
 }
 
-struct doctor {
-   int games, problems;
-};
-
-static void
-cb_doctor(const char *label, const char *pfx, void *ctx)
-{
-   struct doctor *doc = ctx;
-   char path[PATH_MAX + 64], line[300] = "";
-   snprintf(path, sizeof(path), "%s/drive_c/igdext_kernels/status.txt", pfx);
-   FILE *f = fopen(path, "r");
-   if (!f)
-      return;
-   if (!fgets(line, sizeof(line), f))
-      line[0] = 0;
-   fclose(f);
-   line[strcspn(line, "\r\n")] = 0;
-   doc->games++;
-   if (strstr(line, "FALLBACK")) {
-      say(M_BAD, "%s\n    %s", label, line);
-      doc->problems++;
-   }
-}
-
-/* one problem: what is wrong, then what to do about it */
-static int
-problem(const char *what, const char *fix)
-{
-   say(M_BAD, "%s", what);
-   printf("    Fix: %s\n", fix);
-   return 1;
-}
-
-static int
-cmd_doctor(void)
-{
-   char data[768], dest[1024], manifest[1280], p[1300];
-   xdg_data_home(data, sizeof(data));
-   snprintf(dest, sizeof(dest), "%s/xess-xmx", data);
-   snprintf(manifest, sizeof(manifest), "%s/vulkan/implicit_layer.d/VkLayer_xess_xmx.json", data);
-   const int sys = system_layer_installed();
-   const char *base = sys ? SYS_SHARE : dest;
-   int bad = 0;
-
-   section("Install");
-   snprintf(p, sizeof(p), "%s/libVkLayer_xess_xmx.so", dest);
-   if (sys)
-      say(M_OK, "system package");
-   else if (access(manifest, R_OK) == 0 && access(p, R_OK) == 0)
-      say(M_OK, "installed for this user");
-   else
-      bad += problem("the layer is not installed", "run 'xmxer install' or install the package");
-   if (sys && user_leftovers())
-      bad += problem("an old per-user copy overrides the package", "run '/usr/bin/xmxer uninstall'");
-   if (getenv("XMX_DISABLE"))
-      bad += problem("XMX_DISABLE is set, so the layer never loads", "unset XMX_DISABLE");
-   if (sys || access(manifest, R_OK) == 0) {
-      snprintf(p, sizeof(p), "%s/igdext64.dll", base);
-      if (access(p, R_OK))
-         bad += problem("igdext64.dll is missing", "reinstall xmxer");
-      if (!compiler_installed())
-         bad += problem("ocloc not found", "install intel-compute-runtime (Debian/Ubuntu: intel-ocloc)");
-   }
-
-   section("Hardware");
-   if (!check_gpu())
-      bad++;
-   if (!check_mesa())
-      bad++;
-
-   section("Games");
-   struct doctor doc = { 0, 0 };
-   for_each_prefix(cb_doctor, &doc);
-   bad += doc.problems;
-   if (!doc.games)
-      say(M_INFO, "No game has run with XMX=true yet.");
-   else if (!doc.problems)
-      say(M_OK, "No fallback in the last run of %d game(s). See 'xmxer logs'.", doc.games);
-
-   putchar('\n');
-   if (bad)
-      say(M_WARN, "%d problem(s) found", bad);
-   else
-      say(M_OK, "Everything looks fine");
-   return bad != 0;
-}
-
 static int
 cmd_clear_cache(void)
 {
@@ -1000,7 +913,6 @@ static const struct command g_commands[] = {
    { "install",     cmd_install,     "install the layer for your user" },
    { "uninstall",   cmd_uninstall,   "remove it and put the original DLLs back" },
    { "status",      cmd_status,      "show what is installed" },
-   { "doctor",      cmd_doctor,      "check your setup and say what's wrong" },
    { "logs",        cmd_logs,        "show each game's last run and the compile log" },
    { "restore",     cmd_restore,     "put the original DLLs back in every game" },
    { "clear-cache", cmd_clear_cache, "delete compiled kernels" },
@@ -1013,8 +925,12 @@ usage(FILE *f)
 {
    fprintf(f, "xmxer %s - XeSS on Intel XMX cores under Proton\n\nUsage: xmxer <command>\n\nCommands:\n",
            XMXER_VERSION);
-   for (size_t i = 0; i < N_COMMANDS; i++)
+   int sys_pkg = system_layer_installed();
+   for (size_t i = 0; i < N_COMMANDS; i++) {
+      if (sys_pkg && (!strcmp(g_commands[i].name, "install") || !strcmp(g_commands[i].name, "uninstall")))
+         continue;
       fprintf(f, "  %-12s %s\n", g_commands[i].name, g_commands[i].help);
+   }
    fprintf(f, "  %-12s %s\n  %-12s %s\n", "version", "print the version", "help", "show this list");
    fprintf(f, "\nGame launch option: XMX=true %%command%%\n");
 }
