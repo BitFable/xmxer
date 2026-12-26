@@ -19,14 +19,26 @@ Prebuilt binaries and packages are available from the [GitHub Releases](https://
 Each release includes the following assets:
 
 - `xmxer-linux-x86_64.zip` release archive containing:
-  - `install.sh`
   - `xmxer`
   - `libVkLayer_xess_xmx.so`
   - `VkLayer_xess_xmx.json`
   - `igdext64.dll`
   - `ControlLib.dll`
   - `License.md`
+
+To install unzip it and run:
+
+```sh
+./xmxer install
+```
+
 - `xmxer-<version>-1-x86_64.pkg.tar.zst` Arch Linux package compatible with Arch-based distributions, including CachyOS.
+
+To install run:
+
+```sh
+sudo pacman -U xmxer-<version>-1-x86_64.pkg.tar.zst
+```
 
 ## Building from Source
 
@@ -37,10 +49,8 @@ Each release includes the following assets:
 sudo pacman -S --needed base-devel git cmake ninja glslang mingw-w64-gcc python vulkan-headers vulkan-icd-loader curl
 git clone https://github.com/BitFable/xmxer.git
 cd xmxer
-make install
+make pkgbuild
 ```
-
-If you'd rather have pacman keep track of it, run `make pkgbuild` instead of `make install`.
 
 ### Ubuntu 26.04+ and Debian 13+
 
@@ -63,7 +73,6 @@ The `xmxer` command goes in `~/.local/bin`, so make sure that's in your `PATH`.
 
 ```sh
 xmxer              # list the commands
-xmxer doctor       # check your setup and say what's wrong
 xmxer status       # what is installed
 xmxer logs         # did XeSS run on XMX in each game
 ```
@@ -116,7 +125,7 @@ Some game may have issues with `VK_EXT_descriptor_heap` being left on but fallin
 ## Uninstall
 
 ```sh
-make uninstall              # if you used make install
+xmxer uninstall             # if you used make install
 sudo pacman -Rns xmxer      # if you used make pkgbuild
 rm -rf ~/.cache/xess-xmx    # compiled kernels
 ```

@@ -31,17 +31,17 @@ shim:
 controllib:
 	x86_64-w64-mingw32-gcc -O2 -shared -static -o controllib/ControlLib.dll controllib/ControlLib.c -ldxgi -ldxguid
 
-# everything install.sh needs, in one folder
+# everything xmxer install needs, in one folder
 dist: all shim controllib
 	mkdir -p out/dist
-	cp install.sh out/xmxer layer/out/libVkLayer_xess_xmx.so shim/build-mingw/igdext64.dll controllib/ControlLib.dll out/dist/
+	cp out/xmxer layer/out/libVkLayer_xess_xmx.so shim/build-mingw/igdext64.dll controllib/ControlLib.dll out/dist/
 
 # for the current user, no root needed
 install: dist
-	bash out/dist/install.sh
+	./out/dist/xmxer install
 
 uninstall:
-	bash install.sh uninstall
+	./out/xmxer uninstall
 
 pkgbuild:
 	cd packaging && XMX_SRC_DIR="$(CURDIR)" makepkg -fsi

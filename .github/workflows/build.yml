@@ -54,7 +54,7 @@ jobs:
           mkdir -p dist
           cp -r out/dist dist/xmxer
           cp layer/VkLayer_xess_xmx.json LICENSE.md dist/xmxer/
-          chmod +x dist/xmxer/xmxer dist/xmxer/install.sh
+          chmod +x dist/xmxer/xmxer
           (cd dist && zip -r xmxer-linux-x86_64.zip xmxer)
 
       - uses: actions/upload-artifact@v4
